@@ -1,0 +1,19 @@
+FROM node:24-alpine AS base
+WORKDIR /app
+COPY package*.json ./
+COPY packages/contracts/package*.json ./packages/contracts/
+COPY apps/api/package*.json ./apps/api/
+RUN npm ci --workspace=@upasthiq/api --workspace=@upasthiq/contracts
+
+FROM base AS build
+COPY packages/contracts ./packages/contracts
+COPY apps/api ./apps/api
+RUN npm run typecheck -w @upasthiq/contracts
+RUN npm run typecheck -w @upasthiq/api
+
+FROM node:24-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=development
+COPY --from=build /app ./
+EXPOSE 4000
+CMD ["npm", "run", "start", "-w", "@upasthiq/api"]

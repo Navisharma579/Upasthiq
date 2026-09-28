@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.expo/
+.env
+.env.local
+coverage/
+.local/
+test-results/
+playwright-report/
+*.log
+.local-audit.json
+data/
+*.key
+*.tmp

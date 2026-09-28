@@ -1,0 +1,14 @@
+FROM node:24-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+COPY packages/contracts/package*.json ./packages/contracts/
+COPY apps/web/package*.json ./apps/web/
+RUN npm ci --workspace=@upasthiq/web --workspace=@upasthiq/contracts
+COPY packages/contracts ./packages/contracts
+COPY apps/web ./apps/web
+RUN npm run build -w @upasthiq/web
+
+FROM nginx:alpine AS runner
+COPY --from=builder /app/apps/web/dist /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

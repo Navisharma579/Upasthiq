@@ -1,0 +1,248 @@
+import { mkdir, open, readFile, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { MongoClient, type Collection } from 'mongodb';
+import type {
+  AuditEvent, Company, Employee, Invitation, Role, OfficeLocation, Shift, AttendancePolicy, PunchEvent, DailyAttendance,
+  AttendanceRegularization, LeaveType, LeaveLedgerEntry, LeaveRequest, PayrollPeriod, Payslip, NotificationOutboxRecord,
+  WorkSession, BreakSession, JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
+  CompanyHoliday, EmployeeDocument,
+} from '@upasthiq/contracts';
+
+
+
+export interface UserRecord { id: string; name: string; email: string; passwordHash: string; active: boolean; mfaSecret?: string; pendingMfaSecret?: string; pendingMfaExpiresAt?: string; lastMfaStep?: number; resetTokenHash?: string; resetTokenExpiresAt?: string; }
+export interface Membership { id: string; companyId: string; userId: string; role: Role; employeeId?: string; active: boolean; }
+export interface SessionRecord { id: string; tokenHash: string; userId: string; companyId: string; client: 'web' | 'mobile'; csrfToken: string; expiresAt: string; mfaVerified: boolean; }
+export interface InvitationRecord extends Omit<Invitation, 'activationUrl'> { companyId: string; tokenHash: string; }
+export interface AuditRecord extends AuditEvent { companyId: string; actorId: string; }
+export interface CompanyRecord extends Company { active: boolean; }
+export interface State {
+  schemaVersion: 1;
+  companies: CompanyRecord[];
+  users: UserRecord[];
+  memberships: Membership[];
+  employees: Employee[];
+  sessions: SessionRecord[];
+  invitations: InvitationRecord[];
+  audit: AuditRecord[];
+  locations: OfficeLocation[];
+  shifts: Shift[];
+  attendancePolicies: AttendancePolicy[];
+  punches: PunchEvent[];
+  workSessions: WorkSession[];
+  breakSessions: BreakSession[];
+  dailyAttendance: DailyAttendance[];
+  regularizations: AttendanceRegularization[];
+  leaveTypes: LeaveType[];
+  leaveLedger: LeaveLedgerEntry[];
+  leaveRequests: LeaveRequest[];
+  payrollPeriods: PayrollPeriod[];
+  payslips: Payslip[];
+  outbox: NotificationOutboxRecord[];
+  // Phase 6
+  jobOpenings: JobOpening[];
+  applications: Application[];
+  onboardingTasks: OnboardingTask[];
+  assets: Asset[];
+  announcements: Announcement[];
+  tickets: Ticket[];
+  ticketComments: TicketComment[];
+  holidays: CompanyHoliday[];
+  documents: EmployeeDocument[];
+}
+
+export const emptyState = (): State => ({
+  schemaVersion: 1,
+  companies: [],
+  users: [],
+  memberships: [],
+  employees: [],
+  sessions: [],
+  invitations: [],
+  audit: [],
+  locations: [],
+  shifts: [],
+  attendancePolicies: [],
+  punches: [],
+  workSessions: [],
+  breakSessions: [],
+  dailyAttendance: [],
+  regularizations: [],
+  leaveTypes: [],
+  leaveLedger: [],
+  leaveRequests: [],
+  payrollPeriods: [],
+  payslips: [],
+  outbox: [],
+  // Phase 6
+  jobOpenings: [],
+  applications: [],
+  onboardingTasks: [],
+  assets: [],
+  announcements: [],
+  tickets: [],
+  ticketComments: [],
+  holidays: [],
+  documents: [],
+});
+
+
+
+/** Transactions operate on private clones; failed validation/persistence cannot partially mutate state. */
+export class Store {
+  private tail: Promise<void> = Promise.resolve();
+  private lock?: FileHandle;
+  private mongoClient?: MongoClient;
+  private stateCollection?: Collection<any>;
+  
+  constructor(private state: State = emptyState(), private readonly file?: string) {}
+
+  static async openMongo(uri: string, initial: () => Promise<State>): Promise<Store> {
+    const client = new MongoClient(uri);
+    await client.connect();
+    const db = client.db();
+    const collection = db.collection<any>('app_state');
+    
+    let doc = await collection.findOne({ _id: 'global_state' });
+    let state: State;
+    if (!doc) {
+      try {
+        const localState = JSON.parse(await readFile('./data/development.json', 'utf8')) as State;
+        state = localState;
+        console.log("Migrated state from local file to MongoDB.");
+      } catch (e) {
+        state = await initial();
+      }
+      await collection.insertOne({ _id: 'global_state', state });
+    } else {
+      state = doc.state as State;
+    }
+    const store = new Store(state);
+    store.mongoClient = client;
+    store.stateCollection = collection;
+    return store;
+  }
+
+  static async open(file: string, initial: () => Promise<State>): Promise<Store> {
+    await mkdir(dirname(file), { recursive: true });
+    // A second API process must not silently overwrite the same development database.
+    const lockPath = `${file}.lock`;
+    let lock: FileHandle;
+    try {
+      lock = await open(lockPath, 'wx', 0o600);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        let isStale = false;
+        try {
+          const content = await readFile(lockPath, 'utf8');
+          const pid = Number.parseInt(content.trim(), 10);
+          if (Number.isInteger(pid)) {
+            try {
+              process.kill(pid, 0);
+            } catch (killError) {
+              if ((killError as NodeJS.ErrnoException).code === 'ESRCH') {
+                isStale = true;
+              }
+            }
+          }
+        } catch {
+          // If reading failed, do not assume stale
+        }
+        if (isStale) {
+          await unlink(lockPath).catch(() => undefined);
+          lock = await open(lockPath, 'wx', 0o600);
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+    try {
+      await lock.writeFile(String(process.pid));
+      let state: State;
+      try {
+        state = JSON.parse(await readFile(file, 'utf8')) as State;
+        if (state.schemaVersion !== 1 || !['companies', 'users', 'memberships', 'employees', 'sessions', 'invitations', 'audit'].every(key => Array.isArray(state[key as keyof State]))) {
+          throw new Error('Unsupported or invalid development store. Preserve the file and investigate.');
+        }
+        state.locations = Array.isArray(state.locations) ? state.locations : [];
+        state.shifts = Array.isArray(state.shifts) ? state.shifts : [];
+        state.attendancePolicies = Array.isArray(state.attendancePolicies) ? state.attendancePolicies : [];
+        state.punches = Array.isArray(state.punches) ? state.punches : [];
+        state.workSessions = Array.isArray(state.workSessions) ? state.workSessions : [];
+        state.breakSessions = Array.isArray(state.breakSessions) ? state.breakSessions : [];
+        state.dailyAttendance = Array.isArray(state.dailyAttendance) ? state.dailyAttendance : [];
+        state.regularizations = Array.isArray(state.regularizations) ? state.regularizations : [];
+        state.leaveTypes = Array.isArray(state.leaveTypes) ? state.leaveTypes : [];
+        state.leaveLedger = Array.isArray(state.leaveLedger) ? state.leaveLedger : [];
+        state.leaveRequests = Array.isArray(state.leaveRequests) ? state.leaveRequests : [];
+        state.payrollPeriods = Array.isArray(state.payrollPeriods) ? state.payrollPeriods : [];
+        state.payslips = Array.isArray(state.payslips) ? state.payslips : [];
+        state.outbox = Array.isArray(state.outbox) ? state.outbox : [];
+        // Phase 6 migrations
+        state.jobOpenings = Array.isArray(state.jobOpenings) ? state.jobOpenings : [];
+        state.applications = Array.isArray(state.applications) ? state.applications : [];
+        state.onboardingTasks = Array.isArray(state.onboardingTasks) ? state.onboardingTasks : [];
+        state.assets = Array.isArray(state.assets) ? state.assets : [];
+        state.announcements = Array.isArray(state.announcements) ? state.announcements : [];
+        state.tickets = Array.isArray(state.tickets) ? state.tickets : [];
+        state.ticketComments = Array.isArray(state.ticketComments) ? state.ticketComments : [];
+        state.holidays = Array.isArray(state.holidays) ? state.holidays : [];
+        state.documents = Array.isArray(state.documents) ? state.documents : [];
+
+
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        state = await initial();
+      }
+      const store = new Store(state, file);
+      store.lock = lock;
+      await store.transaction(() => undefined);
+      return store;
+    } catch (error) {
+      await lock.close();
+      await unlink(lockPath).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async read<T>(reader: (state: State) => T): Promise<T> {
+    await this.tail;
+    return reader(structuredClone(this.state));
+  }
+
+  transaction<T>(writer: (state: State) => T | Promise<T>): Promise<T> {
+    const transaction = this.tail.then(async () => {
+      const next = structuredClone(this.state);
+      const result = await writer(next);
+      if (this.file) {
+        const temporary = `${this.file}.tmp`;
+        const handle = await open(temporary, 'w', 0o600);
+        try { await handle.writeFile(JSON.stringify(next, null, 2)); await handle.sync(); }
+        finally { await handle.close(); }
+        await rename(temporary, this.file);
+      }
+      if (this.stateCollection) {
+        await this.stateCollection.updateOne({ _id: 'global_state' }, { $set: { state: next } });
+      }
+      this.state = next;
+      return structuredClone(result);
+    });
+    this.tail = transaction.then(() => undefined, () => undefined);
+    return transaction;
+  }
+
+  async close(): Promise<void> {
+    await this.tail;
+    if (this.lock && this.file) {
+      await this.lock.close();
+      await unlink(`${this.file}.lock`);
+      this.lock = undefined;
+    }
+    if (this.mongoClient) {
+      await this.mongoClient.close();
+      this.mongoClient = undefined;
+    }
+  }
+}

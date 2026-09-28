@@ -1,0 +1,22 @@
+{
+  "name": "@upasthiq/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "reset:local": "tsx scripts/reset-local.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^11.1.0",
+    "@fastify/rate-limit": "^10.3.0",
+    "@upasthiq/contracts": "*",
+    "fastify": "^5.6.0",
+    "mongodb": "^7.6.0",
+    "zod": "^4.1.0"
+  }
+}

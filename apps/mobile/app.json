@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Upasthiq",
+    "slug": "upasthiq",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "scheme": "upasthiq",
+    "newArchEnabled": true,
+    "ios": { "supportsTablet": true, "bundleIdentifier": "com.navisharma.upasthiq" },
+    "android": {
+      "package": "com.navisharma.upasthiq",
+      "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "web": { "bundler": "metro", "output": "single", "name": "Upasthiq Mobile", "favicon": "./assets/icon.png" },
+    "plugins": [
+      "expo-secure-store",
+      ["expo-location", { "locationWhenInUsePermission": "Upasthiq uses your location when you punch in or out to verify your workplace." }]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "d523271d-a729-47c9-93fd-9ec3fda49805"
+      }
+    }
+  }
+}
