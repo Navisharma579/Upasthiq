@@ -312,13 +312,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const now = () => new Date(clock()).toISOString();
   const app = Fastify({ logger: options.logger ? { redact: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-csrf-token"]', 'res.headers["set-cookie"]'], level: 'info' } : false, bodyLimit: 64 * 1024, trustProxy: false, requestIdHeader: false });
   await app.register(cookie);
+  const isAllowedOrigin = (origin: string) => allowedOrigins.has(origin) || /^exp:\/\/|^http:\/\/(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):(5173|8081)$/.test(origin);
   await app.register(cors, {
     origin: (origin, cb) => {
-      if (
-        !origin ||
-        allowedOrigins.has(origin) ||
-        /^http:\/\/(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):(5173|8081)$/.test(origin)
-      ) {
+      if (!origin || isAllowedOrigin(origin)) {
         cb(null, true);
       } else {
         cb(null, false);
@@ -331,7 +328,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute', errorResponseBuilder: request => ({ code: 'RATE_LIMITED', message: 'Too many requests. Try again shortly.', requestId: request.id }) });
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'no-store').header('X-Frame-Options', 'DENY');
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && request.headers.origin && !allowedOrigins.has(request.headers.origin)) {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && request.headers.origin && !isAllowedOrigin(request.headers.origin)) {
       throw new ApiError(403, 'ORIGIN_DENIED', 'This request origin is not allowed.');
     }
   });
