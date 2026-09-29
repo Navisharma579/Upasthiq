@@ -1,5 +1,5 @@
-import { buildApp } from '../apps/api/src/app.js';
-import { Store, emptyState } from '../apps/api/src/store.js';
+import { buildApp } from '../../../apps/api/src/app.js';
+import { Store, emptyState } from '../../../apps/api/src/store.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 let app: any = null;
