@@ -15,6 +15,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:e2e": "playwright test",
+    "start": "npm run start -w @upasthiq/api",
     "build": "npm run build -w @upasthiq/web",
     "lint": "eslint apps packages --max-warnings 0"
   },
