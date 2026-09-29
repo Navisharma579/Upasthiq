@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/v1/(.*)",
-      "destination": "https://upasthiq.onrender.com/v1/$1"
+      "destination": "/api/index"
     }
   ]
 }
