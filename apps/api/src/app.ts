@@ -16,6 +16,7 @@ import type {
 import { calculateDistanceMeters, evaluateGeofence } from './geo.js';
 import { checkPassword, decryptSecret, digest, encryptSecret, equalSecret, hashPassword, newTotpSecret, token, verifyTotp } from './security.js';
 import { Store, type InvitationRecord, type Membership, type SessionRecord, type State, type UserRecord } from './store.js';
+import { sendAutomationEmail } from './services/n8n.js';
 
 const COOKIE_NAME = 'upasthiq_session';
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
@@ -902,6 +903,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
 
       audit(state, request, actor, 'employee.created', `${employee.firstName} ${employee.lastName} · ${employee.employeeCode} (${targetRole})`);
+      
+      const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
+
+      // Fire-and-forget email automation
+      sendAutomationEmail({
+        to: employee.email,
+        subject: `Welcome to ${companyName} - Profile Created`,
+        message: `Dear ${employee.firstName} ${employee.lastName},\n\nWe are pleased to inform you that your employee profile has been successfully created at ${companyName}.\n\nYour Employee ID is: ${employee.employeeCode}\nDesignation: ${employee.designation}\n\nYou can access your account via our Web Portal at ${webOrigin} or by downloading our official Mobile App.\n\nIf you have any questions, please reach out to your HR department.\n\nBest regards,\n${companyName} HR Team`,
+        name: `${employee.firstName} ${employee.lastName}`,
+        type: 'welcome'
+      }).catch(err => console.error('Email automation failed:', err));
+
       return { employee: employeeDto(state, employee, actor) };
     });
     return reply.status(201).send(result);
@@ -1553,7 +1566,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       };
       state.invitations.push(invitation);
       audit(state, request, actor, 'invitation.created', `${employee.firstName} ${employee.lastName} (Role: ${assignedRole})`);
-      return { invitation: { ...invitationDto(invitation), activationUrl: `${webOrigin}/activate?token=${rawToken}` } };
+      
+      const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
+      const activationUrl = `${webOrigin}/activate?token=${rawToken}`;
+      
+      // Fire-and-forget email automation
+      sendAutomationEmail({
+        to: employee.email,
+        subject: `Invitation to Join ${companyName}`,
+        message: `Dear ${employee.firstName} ${employee.lastName},\n\nYou have been invited to join the ${companyName} workspace.\n\nPlease activate your account and set up your password by clicking on the secure link below:\n${activationUrl}\n\nOnce activated, you can log in through our Web Portal or by downloading our Mobile App.\n\nNote: This invitation link is valid for a limited time.\n\nBest regards,\n${companyName} HR Team`,
+        name: `${employee.firstName} ${employee.lastName}`,
+        type: 'invitation'
+      }).catch(err => console.error('Email automation failed:', err));
+
+      return { invitation: { ...invitationDto(invitation), activationUrl } };
     });
     return reply.status(201).send(result);
   });
