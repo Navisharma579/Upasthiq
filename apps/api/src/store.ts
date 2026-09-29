@@ -5,7 +5,7 @@ import type {
   AuditEvent, Company, Employee, Invitation, Role, OfficeLocation, Shift, AttendancePolicy, PunchEvent, DailyAttendance,
   AttendanceRegularization, LeaveType, LeaveLedgerEntry, LeaveRequest, PayrollPeriod, Payslip, NotificationOutboxRecord,
   WorkSession, BreakSession, JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
-  CompanyHoliday, EmployeeDocument,
+  CompanyHoliday, EmployeeDocument, TaxDeclaration,
 } from '@upasthiq/contracts';
 
 
@@ -49,6 +49,7 @@ export interface State {
   ticketComments: TicketComment[];
   holidays: CompanyHoliday[];
   documents: EmployeeDocument[];
+  taxDeclarations?: TaxDeclaration[];
 }
 
 export const emptyState = (): State => ({
@@ -89,11 +90,15 @@ export const emptyState = (): State => ({
 
 
 /** Transactions operate on private clones; failed validation/persistence cannot partially mutate state. */
+export class StoreConflictError extends Error {
+  constructor() { super('Another device updated the workspace. Refresh and try again.'); }
+}
+interface StateDocument { _id: string; state: State; revision?: number }
 export class Store {
   private tail: Promise<void> = Promise.resolve();
   private lock?: FileHandle;
   private mongoClient?: MongoClient;
-  private stateCollection?: Collection<any>;
+  private stateCollection?: Collection<StateDocument>;
   
   constructor(private state: State = emptyState(), private readonly file?: string) {}
 
@@ -101,19 +106,22 @@ export class Store {
     const client = new MongoClient(uri);
     await client.connect();
     const db = client.db();
-    const collection = db.collection<any>('app_state');
+    const collection = db.collection<StateDocument>('app_state');
     
-    let doc = await collection.findOne({ _id: 'global_state' });
+    const doc = await collection.findOne({ _id: 'global_state' });
     let state: State;
     if (!doc) {
       try {
         const localState = JSON.parse(await readFile('./data/development.json', 'utf8')) as State;
         state = localState;
         console.log("Migrated state from local file to MongoDB.");
-      } catch (e) {
+      } catch {
         state = await initial();
       }
-      await collection.insertOne({ _id: 'global_state', state });
+      await collection.updateOne({ _id: 'global_state' }, { $setOnInsert: { state, revision: 0 } }, { upsert: true });
+      const persisted = await collection.findOne({ _id: 'global_state' });
+      if (!persisted) throw new Error('Workspace initialization failed.');
+      state = persisted.state;
     } else {
       state = doc.state as State;
     }
@@ -209,12 +217,19 @@ export class Store {
 
   async read<T>(reader: (state: State) => T): Promise<T> {
     await this.tail;
+    if (this.stateCollection) {
+      const document = await this.stateCollection.findOne({ _id: 'global_state' });
+      if (!document) throw new Error('Workspace state is unavailable.');
+      return reader(structuredClone(document.state));
+    }
     return reader(structuredClone(this.state));
   }
 
   transaction<T>(writer: (state: State) => T | Promise<T>): Promise<T> {
     const transaction = this.tail.then(async () => {
-      const next = structuredClone(this.state);
+      const document = this.stateCollection ? await this.stateCollection.findOne({ _id: 'global_state' }) : undefined;
+      if (this.stateCollection && !document) throw new Error('Workspace state is unavailable.');
+      const next = structuredClone(document?.state ?? this.state);
       const result = await writer(next);
       if (this.file) {
         const temporary = `${this.file}.tmp`;
@@ -224,7 +239,13 @@ export class Store {
         await rename(temporary, this.file);
       }
       if (this.stateCollection) {
-        await this.stateCollection.updateOne({ _id: 'global_state' }, { $set: { state: next } });
+        const revision = document?.revision;
+        const result = await this.stateCollection.updateOne(
+          { _id: 'global_state', revision: revision === undefined ? { $exists: false } : revision },
+          { $set: { state: next }, $inc: { revision: 1 } },
+        );
+        // Do not repeat callbacks: they can send notifications.
+        if (result.matchedCount !== 1) throw new StoreConflictError();
       }
       this.state = next;
       return structuredClone(result);

@@ -1,9 +1,9 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { ApiErrorBody, Session } from '@upasthiq/contracts';
+import { resolveApiUrl } from './config';
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ||
-  (Platform.OS === 'android' ? 'http://10.0.2.2:4000/v1' : 'http://localhost:4000/v1')).replace(/\/$/, '');
+export const API_URL = resolveApiUrl(process.env.EXPO_PUBLIC_API_URL, typeof __DEV__ !== 'undefined' && __DEV__);
 const TOKEN_KEY = 'upasthiq.session.v1';
 let accessToken: string | null = null;
 
@@ -38,7 +38,7 @@ export async function clearToken(): Promise<void> {
 
 export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), 30000);
   try {
     const response = await fetch(`${API_URL}${path}`, {
       method: options.method ?? 'GET',
@@ -54,12 +54,15 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     const body = await response.json().catch(() => null) as T | ApiErrorBody | null;
     if (!response.ok) {
       const error = body as ApiErrorBody | null;
-      throw new ApiError(error?.message ?? 'The request could not be completed. Please try again.', response.status, error?.code ?? 'REQUEST_FAILED', error?.requestId);
+      const validation = error?.details ? Object.entries(error.details).map(([field, message]) => `${field}: ${message}`).join('\n') : '';
+      throw new ApiError(validation || error?.message || 'The request could not be completed. Please try again.', response.status, error?.code ?? 'REQUEST_FAILED', error?.requestId);
     }
+    if (response.status === 204) return undefined as T;
     if (body === null) throw new ApiError('The server returned an unreadable response.', response.status, 'INVALID_RESPONSE');
     return body as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (controller.signal.aborted) throw new ApiError('Your workspace took too long to respond. Please try again.', 0, 'TIMEOUT');
     throw new ApiError('Cannot reach your workspace. Check your internet connection and verify that the API server is accessible.', 0, 'OFFLINE');
   } finally {
     clearTimeout(timeout);

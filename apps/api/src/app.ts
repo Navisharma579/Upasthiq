@@ -15,7 +15,7 @@ import type {
 
 import { calculateDistanceMeters, evaluateGeofence } from './geo.js';
 import { checkPassword, decryptSecret, digest, encryptSecret, equalSecret, hashPassword, newTotpSecret, token, verifyTotp } from './security.js';
-import { Store, type InvitationRecord, type Membership, type SessionRecord, type State, type UserRecord } from './store.js';
+import { Store, StoreConflictError, type InvitationRecord, type Membership, type SessionRecord, type State, type UserRecord } from './store.js';
 import { sendAutomationEmail } from './services/n8n.js';
 
 const COOKIE_NAME = 'upasthiq_session';
@@ -333,6 +333,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   });
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof StoreConflictError) return reply.status(409).send({ code: 'WORKSPACE_UPDATED', message: error.message, requestId: request.id });
     if (error instanceof ZodError) {
       const details: Record<string, string> = {};
       for (const issue of error.issues) details[issue.path.join('.') || 'input'] = issue.message;
@@ -385,6 +386,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'POST /v1/me/leave/requests', 'POST /v1/me/leave/requests/:id/cancel',
         'GET /v1/me/payslips', 'GET /v1/me/documents', 'POST /v1/me/documents', 'GET /v1/me/documents/:id/download',
         'GET /v1/me/requests',
+        'GET /v1/me/tax-declarations', 'PATCH /v1/me/tax-declarations',
         'GET /v1/dashboard',
         'GET /v1/locations', 'GET /v1/shifts', 'GET /v1/holidays',
         'GET /v1/attendance/live', 'GET /v1/attendance/today', 'GET /v1/attendance/history', 'GET /v1/attendance/policy',
@@ -394,6 +396,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'POST /v1/attendance/sync-offline',
         'POST /v1/attendance/regularize', 'GET /v1/attendance/regularize',
         'GET /v1/leaves/types', 'GET /v1/leaves/balances', 'POST /v1/leaves/apply', 'POST /v1/leaves/requests/:id/cancel',
+        'GET /v1/leaves/requests',
         'GET /v1/payroll/payslips',
         'GET /v1/announcements',
         'GET /v1/tickets', 'POST /v1/tickets', 'GET /v1/tickets/:id', 'POST /v1/tickets/:id/comments',
@@ -729,18 +732,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/auth/forgot-password', authLimit, async (request) => {
     const body = z.object({ email }).parse(request.body);
-    return options.store.transaction(async state => {
+    const recovery = await options.store.transaction(async state => {
       const user = state.users.find(u => u.email.toLowerCase() === body.email.toLowerCase() && u.active);
       if (!user) {
-        return { ok: true, message: 'If an active account exists with this email, password reset instructions have been generated.' };
+        return null;
       }
       const rawToken = token();
       user.resetTokenHash = digest(rawToken);
       user.resetTokenExpiresAt = new Date(clock() + 60 * 60 * 1000).toISOString();
       const resetUrl = `${webOrigin}/reset-password?token=${rawToken}`;
       audit(state, request, { user, membership: state.memberships.find(m => m.userId === user.id) ?? { id: '', companyId: state.companies[0]?.id ?? '', userId: user.id, role: 'employee', active: true } }, 'auth.password_reset_requested', user.email);
-      return { ok: true, resetUrl, message: 'Password reset link generated successfully.' };
+      return { resetUrl, email: user.email, name: user.name };
     });
+    // Never expose a recovery credential to an unauthenticated caller.
+    if (recovery) await sendAutomationEmail({ to: recovery.email, name: recovery.name, subject: 'Reset your Upasthiq password', type: 'password_reset', message: `Use this link to reset your password: ${recovery.resetUrl}\nThe link expires in one hour. If you did not request this, ignore this message.` });
+    return { ok: true, message: 'If this account exists, check your email for reset instructions. If no message arrives, contact your administrator.' };
   });
 
   app.post('/v1/auth/reset-password', authLimit, async (request, reply) => {
@@ -1375,6 +1381,43 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  const taxAmount = z.number().finite().min(0).max(1_000_000_000).default(0);
+  const taxSchema = z.strictObject({
+    financialYear: z.string().regex(/^20\d{2}-20\d{2}$/).refine(v => Number(v.slice(5)) === Number(v.slice(0,4)) + 1, 'Use consecutive financial years'),
+    regime: z.enum(['new', 'old']), grossAnnualSalary: taxAmount, epfContribution: taxAmount,
+    ppf: taxAmount, elss: taxAmount, lifeInsurance: taxAmount, homeLoanPrincipal: taxAmount,
+    tuitionFees: taxAmount, mediclaimSelf: taxAmount, mediclaimParents: taxAmount,
+    parentsSenior: z.boolean().default(false), nps: taxAmount, homeLoanInterest: taxAmount,
+    monthlyRent: taxAmount, isMetro: z.boolean().default(false),
+    landlordPan: z.string().trim().toUpperCase().regex(/^$|^[A-Z]{5}[0-9]{4}[A-Z]$/).default(''),
+    educationLoanInterest: taxAmount, version: z.number().int().min(0),
+  });
+  app.get('/v1/me/tax-declarations', async request => options.store.read(state => {
+    const actor = identity(state, request);
+    const items = (state.taxDeclarations ?? []).filter(d => d.companyId === actor.membership.companyId && d.employeeId === actor.membership.employeeId);
+    return { items, total: items.length };
+  }));
+  app.patch('/v1/me/tax-declarations', async request => {
+    const body = taxSchema.parse(request.body);
+    return options.store.transaction(state => {
+      const actor = identity(state, request);
+      const employeeId = actor.membership.employeeId;
+      if (!employeeId) throw new ApiError(403, 'EMPLOYEE_REQUIRED', 'An employee profile is required.');
+      state.taxDeclarations ??= [];
+      const existing = state.taxDeclarations.find(d => d.companyId === actor.membership.companyId && d.employeeId === employeeId && d.financialYear === body.financialYear);
+      if ((existing?.version ?? 0) !== body.version) throw new ApiError(409, 'VERSION_CONFLICT', 'Declaration changed on another device. Refresh before saving.');
+      const declaration = { ...body, id: existing?.id ?? randomUUID(), companyId: actor.membership.companyId, employeeId, version: body.version + 1, updatedAt: now() };
+      if (existing) Object.assign(existing, declaration); else state.taxDeclarations.push(declaration);
+      audit(state, request, actor, 'tax.declaration_saved', body.financialYear);
+      return { declaration };
+    });
+  });
+  app.get('/v1/tax-declarations', async request => options.store.read(state => {
+    const actor = identity(state, request, ['owner', 'hr', 'auditor']);
+    const items = (state.taxDeclarations ?? []).filter(d => d.companyId === actor.membership.companyId).map(d => ({ ...d, employee: state.employees.find(e => e.companyId === d.companyId && e.id === d.employeeId) }));
+    return { items, total: items.length };
+  }));
+
   app.get('/v1/me/payslips', async request => options.store.read(state => {
     const actor = identity(state, request);
     const employeeId = actor.membership.employeeId;
@@ -1544,7 +1587,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
       const employee = employeeById(state, actor, body.employeeId);
       assertEmployeeManageable(state, actor, employee.id);
-      if (!demoMode) throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Local demonstration links are available only in demo mode.');
       if (['suspended', 'exited'].includes(employee.status)) throw new ApiError(409, 'EMPLOYEE_INACTIVE', 'Reactivate this employee before inviting them.');
       if (state.memberships.some(item => item.companyId === employee.companyId && item.employeeId === employee.id)) throw new ApiError(409, 'ALREADY_ACTIVATED', 'This employee already has an account.');
       // Existing global identities must use a future authenticated account-linking flow; never reset their password through an invite.
@@ -3547,7 +3589,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!ticket) throw { statusCode: 404, code: 'NOT_FOUND', message: 'Ticket not found.' };
       const isSelf = ticket.raisedBy === actor.user.id;
       if (!isSelf && !MANAGE.includes(actor.membership.role)) throw { statusCode: 403, code: 'FORBIDDEN', message: 'Access denied.' };
-      const comments = state.ticketComments.filter(c => c.ticketId === id);
+      const comments = state.ticketComments.filter(c => c.ticketId === id && c.companyId === actor.membership.companyId && (!c.isInternal || MANAGE.includes(actor.membership.role)));
       return { ticket, comments };
     });
   });

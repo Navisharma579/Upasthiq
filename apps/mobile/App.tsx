@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  ActivityIndicator, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
+  ActivityIndicator, AppState, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
   RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, Linking,
 } from 'react-native';
 import type { TextInputProps } from 'react-native';
@@ -12,9 +12,13 @@ import type { AttendanceLiveState, AttendancePolicy, AuditEvent, DailyAttendance
 import { api, ApiError, clearToken, persistSession, restoreToken } from './src/api';
 import { initials, invitationToken, readableStatus, validateEmail, validateMfa, validatePassword, validatePhone } from './src/validation';
 import { availableWorkModes, durationLabel, locationInput, nextPunch, timeLabel } from './src/attendance';
+import { WorkspaceTools } from './src/WorkspaceTools';
+// Metro resolves bundled image assets through require.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const logo = require('./assets/logo.png');
 
-type Tab = 'home' | 'attendance' | 'activity' | 'profile' | 'security';
-type AuthMode = 'login' | 'invite';
+type Tab = 'home' | 'attendance' | 'activity' | 'profile' | 'security' | 'workspace';
+type AuthMode = 'login' | 'invite' | 'forgot' | 'reset';
 const palette = {
   background: '#F5F7FB', ink: '#1E293B', muted: '#64748B', primary: '#102B55',
   emerald: '#16A34A', emeraldHover: '#15803D', emeraldLight: '#DCFCE7', lime: '#DCFCE7',
@@ -95,6 +99,10 @@ function WorkspaceApp() {
   const generation = useRef(0);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [emergencyName, setEmergencyName] = useState('');
+  const [emergencyPhone, setEmergencyPhone] = useState('');
+  const [pendingBreak, setPendingBreak] = useState<{ path: string; key: string } | null>(null);
   const [mfaSecret, setMfaSecret] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [mfaOpen, setMfaOpen] = useState(false);
@@ -109,6 +117,7 @@ function WorkspaceApp() {
     setHistory([]);
     setActivity([]);
     setPendingPunch(null);
+    setPendingBreak(null);
     setMfaSecret('');
     setMfaCode('');
     setMfaOpen(false);
@@ -169,6 +178,9 @@ function WorkspaceApp() {
       if (generation.current !== currentGeneration) return;
       setProfile(self.employee);
       setPhone(self.employee?.phone ?? '');
+      setAddress(self.employee?.address ?? '');
+      setEmergencyName(self.employee?.emergencyContactName ?? '');
+      setEmergencyPhone(self.employee?.emergencyContactPhone ?? '');
       if (self.employee) {
         const [attendance, configuration, records, events] = await Promise.all([
           api<AttendanceLiveState>('/attendance/live'),
@@ -193,6 +205,13 @@ function WorkspaceApp() {
   useEffect(() => {
     if (session && !session.mfaRequired) void loadWorkspace();
   }, [session?.user.id, session?.company.id, session?.mfaRequired, loadWorkspace]);
+
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active' && session && !session.mfaRequired) void loadWorkspace();
+    });
+    return () => listener.remove();
+  }, [session, loadWorkspace]);
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
@@ -222,16 +241,16 @@ function WorkspaceApp() {
   }
 
   function saveProfile() {
-    const invalid = validatePhone(phone);
+    const invalid = validatePhone(phone) || validatePhone(emergencyPhone);
     if (invalid) { setError(invalid); return; }
     if (!profile) return;
     void run(async () => {
       const response = await api<{ employee: Employee }>('/me/profile', {
-        method: 'PATCH', body: { phone: phone.trim(), version: profile.version },
+        method: 'PATCH', body: { phone: phone.trim(), address: address.trim(), emergencyContactName: emergencyName.trim(), emergencyContactPhone: emergencyPhone.trim(), version: profile.version },
       });
       setProfile(response.employee);
       setPhone(response.employee.phone ?? '');
-      setMessage('Your phone number has been updated.');
+      setMessage('Your contact details have been updated.');
     });
   }
 
@@ -278,7 +297,7 @@ function WorkspaceApp() {
         setMessage(`${readableStatus(result.punch.type)} confirmed at ${timeLabel(result.punch.timestamp, session!.company.timezone)}. Receipt: ${result.punch.receiptToken}`);
         await loadWorkspace();
       } catch (caught) {
-        if (caught instanceof ApiError && caught.status > 0) setPendingPunch(null);
+        if (caught instanceof ApiError && caught.status > 0 && caught.status < 500) setPendingPunch(null);
         throw caught;
       }
     });
@@ -294,8 +313,24 @@ function WorkspaceApp() {
     });
   }
 
+  function changeBreak() {
+    void run(async () => {
+      const command = pendingBreak ?? { path: live?.state === 'on_break' ? '/attendance/break/end' : '/attendance/break/start', key: `mobile-break-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` };
+      setPendingBreak(command);
+      try {
+        await api(command.path, { method: 'POST', body: { client: 'mobile', idempotencyKey: command.key } });
+        setPendingBreak(null);
+        await loadWorkspace();
+        setMessage(command.path.endsWith('/end') ? 'Break ended.' : 'Break started.');
+      } catch (caught) {
+        if (caught instanceof ApiError && caught.status > 0 && caught.status < 500) setPendingBreak(null);
+        throw caught;
+      }
+    });
+  }
+
   const top = <View style={styles.brandRow}>
-    <Image source={require('./assets/logo.png')} style={{ width: 34, height: 34, borderRadius: 10 }} resizeMode="contain" />
+    <Image source={logo} style={{ width: 34, height: 34, borderRadius: 10 }} resizeMode="contain" />
     <Text style={styles.brandName}>Upasthiq<Text style={styles.brandDot}>.</Text></Text>
     <View style={styles.previewPill}><Text style={styles.previewText}>{readableStatus(session?.user?.role ?? 'employee')}</Text></View>
   </View>;
@@ -344,6 +379,10 @@ function WorkspaceApp() {
           {error ? <Notice error>{error}</Notice> : null}
           {message ? <Notice>{message}</Notice> : null}
           {!session ? <AuthScreen busy={busy} onSubmit={(path, body) => void run(async () => {
+            if (path === '/auth/forgot-password') {
+              const result = await api<{ message: string }>(path, { method: 'POST', body });
+              setMessage(result.message); return;
+            }
             await acceptSession(await api<Session>(path, { method: 'POST', body: { ...body, client: 'mobile' } }));
           })} onValidation={setError} /> : session.mfaRequired ? mfaPanel : <>
             {tab === 'home' && <>
@@ -361,7 +400,7 @@ function WorkspaceApp() {
                 <Text style={styles.heroBody}>{live?.sessionStart ? `Session started at ${timeLabel(live.sessionStart, session.company.timezone)}.` : 'Record your attendance and keep track of your own workday.'}</Text>
                 <View pointerEvents="none" style={styles.heroCircle} />
               </View>
-              {refreshing && !workspaceLoaded ? <ActivityIndicator color={palette.primary} style={styles.loading} /> : !workspaceLoaded ? <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing}>Load my workspace</Button> : !profile ? <Notice>No employee profile is linked to your account. Use the web administration app to manage employees.</Notice> : <>
+              {refreshing && !workspaceLoaded ? <ActivityIndicator color={palette.primary} style={styles.loading} /> : !workspaceLoaded ? <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing}>Load my workspace</Button> : !profile ? <Button onPress={() => setTab('workspace')}>Open workspace management</Button> : <>
                 <View style={styles.statsRow}>
                   <View style={styles.statCard}><Text style={styles.statSymbol}>↗</Text><Text style={styles.statValue}>{durationLabel(live?.totalWorkedSeconds ?? 0)}</Text><Text style={styles.statLabel}>Worked today</Text></View>
                   <View style={styles.statCard}><Text style={styles.statSymbol}>◎</Text><Text style={styles.statValue}>{live?.todayPunches.length ?? 0}</Text><Text style={styles.statLabel}>My punches today</Text></View>
@@ -373,9 +412,9 @@ function WorkspaceApp() {
                     onPress={() => setWorkMode(mode)} style={[styles.roadmapChip, workMode === mode && styles.selectedMode]}><Text style={[styles.roadmapChipText, workMode === mode && styles.selectedModeText]}>{readableStatus(mode)}</Text></Pressable>)}</View>}
                   {live?.activeWorkSession && <Detail label="Current work mode" value={readableStatus(live.activeWorkSession.workMode)} />}
                   {policy?.geofenceEnforced && (live?.activeWorkSession?.workMode ?? workMode) === 'office' && <Text style={styles.hint}>Office punches use your current foreground location to verify the workplace. Location is captured only when you confirm a punch.</Text>}
-                  {live?.state === 'on_break' && <Notice>You are on a break. End your break in the web app before punching out.</Notice>}
+                  {(live?.state === 'clocked_in' || live?.state === 'on_break' || pendingBreak) && <Button variant="secondary" onPress={changeBreak} busy={busy} disabled={refreshing || Boolean(pendingPunch)}>{pendingBreak ? 'Retry pending break' : live?.state === 'on_break' ? 'End break' : 'Start break'}</Button>}
                   {pendingPunch && <Notice error>The last punch has not been confirmed. Retry the same request to retrieve its receipt without creating a duplicate.</Notice>}
-                  <Button onPress={() => setConfirmPunch(true)} busy={busy} disabled={refreshing || !nextPunch(live) || !policy || Boolean(policy.selfieRequired) || !availableWorkModes(policy).length}>
+                  <Button onPress={() => setConfirmPunch(true)} busy={busy} disabled={refreshing || Boolean(pendingBreak) || !nextPunch(live) || !policy || Boolean(policy.selfieRequired) || !availableWorkModes(policy).length}>
                     {pendingPunch ? 'Retry pending punch' : nextPunch(live) === 'punch-out' ? 'Punch out  →' : 'Punch in  →'}
                   </Button>
                   {policy?.selfieRequired && <Notice>Your policy requires selfie verification. Contact your administrator for an approved attendance method.</Notice>}
@@ -436,10 +475,14 @@ function WorkspaceApp() {
                 <Text style={styles.sectionTitle}>Contact information</Text>
                 <Field label="Phone number" value={phone} onChangeText={setPhone} keyboardType="phone-pad"
                   autoComplete="tel" maxLength={25} placeholder="+91 98765 43210" hint="Visible to authorized people in your company." />
-                <Button onPress={saveProfile} busy={busy} disabled={phone.trim() === (profile.phone ?? '')}>Save phone number</Button>
+                <Field label="Address" value={address} onChangeText={setAddress} maxLength={250} multiline />
+                <Field label="Emergency contact name" value={emergencyName} onChangeText={setEmergencyName} maxLength={100} />
+                <Field label="Emergency contact phone" value={emergencyPhone} onChangeText={setEmergencyPhone} maxLength={25} keyboardType="phone-pad" />
+                <Button onPress={saveProfile} busy={busy}>Save contact details</Button>
                 <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing}>Reload latest details</Button>
               </View>}
             </>}
+            {tab === 'workspace' && <WorkspaceTools session={session} onError={handleError} />}
             {tab === 'security' && <>
               <Text style={styles.eyebrow}>A WORKSPACE YOU CAN TRUST</Text><Text style={styles.pageTitle}>Account & security.</Text>
               <View style={styles.card}>
@@ -471,7 +514,7 @@ function WorkspaceApp() {
       </ScrollView>
     </KeyboardAvoidingView>
     {session && !session.mfaRequired && <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-      {([{ id: 'home', title: 'Home', icon: '⌂' }, { id: 'attendance', title: 'Attendance', icon: '◷' }, { id: 'activity', title: 'Activity', icon: '≡' }, { id: 'profile', title: 'Profile', icon: '◎' }, { id: 'security', title: 'Security', icon: '◇' }] as const).map(item => <Pressable
+      {([{ id: 'home', title: 'Home', icon: '⌂' }, { id: 'attendance', title: 'Time', icon: '◷' }, { id: 'workspace', title: 'Workspace', icon: '▦' }, { id: 'activity', title: 'Activity', icon: '≡' }, { id: 'profile', title: 'Profile', icon: '◎' }, { id: 'security', title: 'Security', icon: '◇' }] as const).map(item => <Pressable
         key={item.id} accessibilityRole="tab" accessibilityState={{ selected: tab === item.id }} onPress={() => { setTab(item.id); setError(''); setMessage(''); }}
         style={[styles.tab, tab === item.id && styles.activeTab]}>
         <Text style={[styles.tabIcon, tab === item.id && styles.activeTabText]}>{item.icon}</Text>
@@ -511,39 +554,44 @@ function AuthScreen({ busy, onSubmit, onValidation }: {
 
   function submit() {
     let invalid: string | undefined;
-    if (mode !== 'invite') invalid = validateEmail(email);
-    if (!invalid) invalid = mode === 'login' ? (!password ? 'Enter your password.' : undefined) : validatePassword(password);
-    if (!invalid && mode !== 'login' && !name.trim()) invalid = 'Enter your full name.';
+    if (mode === 'login' || mode === 'forgot') invalid = validateEmail(email);
+    if (!invalid && mode !== 'forgot') invalid = mode === 'login' ? (!password ? 'Enter your password.' : undefined) : validatePassword(password);
+    if (!invalid && mode === 'invite' && !name.trim()) invalid = 'Enter your full name.';
     const cleanToken = invitationToken(token);
-    if (!invalid && mode === 'invite' && !cleanToken) invalid = 'Paste a valid invitation link or activation token.';
+    if (!invalid && (mode === 'invite' || mode === 'reset') && !cleanToken) invalid = 'Paste the link or token you received.';
     if (invalid) { onValidation(invalid); return; }
     if (mode === 'login') onSubmit('/auth/login', { email: email.trim(), password, ...(companyId.trim() ? { companyId: companyId.trim() } : {}) });
     if (mode === 'invite') onSubmit('/invitations/accept', { token: cleanToken, name: name.trim(), password });
+    if (mode === 'forgot') onSubmit('/auth/forgot-password', { email: email.trim() });
+    if (mode === 'reset') onSubmit('/auth/reset-password', { token: cleanToken, password });
   }
 
   function changeMode(next: AuthMode) { setMode(next); setPassword(''); onValidation(''); }
 
   return <>
     <View style={styles.authIntro}>
-      <Image source={require('./assets/logo.png')} style={{ width: 68, height: 68, borderRadius: 16, marginBottom: 8 }} resizeMode="contain" />
+      <Image source={logo} style={{ width: 68, height: 68, borderRadius: 16, marginBottom: 8 }} resizeMode="contain" />
       <Text style={styles.eyebrow}>GOOD WORK STARTS WITH PEOPLE</Text>
       <Text style={styles.authTitle}>{mode === 'login' ? 'A better day\nstarts here.' : 'Your team\nis waiting.'}</Text>
       <Text style={styles.body}>{mode === 'login' ? 'Welcome back. Sign in with the account created by your company.' : 'Use the invitation shared by your company to activate your account.'}</Text>
     </View>
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>{mode === 'login' ? 'Sign in' : 'Accept invitation'}</Text>
+      <Text style={styles.cardTitle}>{mode === 'login' ? 'Sign in' : mode === 'forgot' ? 'Request password reset' : mode === 'reset' ? 'Set new password' : 'Accept invitation'}</Text>
       {mode === 'invite' && <Field label="Invitation link or token" value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false} placeholder="Paste your invitation" />}
-      {mode !== 'login' && <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" maxLength={100} placeholder="Your full name" />}
-      {mode !== 'invite' && <Field label="Work email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" maxLength={254} placeholder="you@company.com" />}
-      <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false}
+      {mode === 'reset' && <Field label="Reset link or token" value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false} />}
+      {mode === 'invite' && <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" maxLength={100} placeholder="Your full name" />}
+      {(mode === 'login' || mode === 'forgot') && <Field label="Work email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" maxLength={254} placeholder="you@company.com" />}
+      {mode !== 'forgot' && <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false}
         autoComplete={mode === 'login' ? 'current-password' : 'new-password'} maxLength={128} placeholder={mode === 'login' ? 'Your password' : 'At least 12 characters'}
-        hint={mode === 'login' ? undefined : 'Use 12–128 characters. Choose a unique password.'} onSubmitEditing={submit} />
+        hint={mode === 'login' ? undefined : 'Use 12–128 characters. Choose a unique password.'} onSubmitEditing={submit} />}
       {mode === 'login' && <Field label="Company ID (optional)" value={companyId} onChangeText={setCompanyId} autoCapitalize="none" autoCorrect={false} maxLength={100}
         placeholder="Only if you use multiple workspaces" hint="Ask your company owner if your email belongs to more than one workspace." />}
-      <Button onPress={submit} busy={busy}>{mode === 'login' ? 'Sign in to my workspace  →' : 'Activate my account  →'}</Button>
+      <Button onPress={submit} busy={busy}>{mode === 'login' ? 'Sign in to my workspace  →' : mode === 'forgot' ? 'Send reset instructions' : mode === 'reset' ? 'Reset password and sign in' : 'Activate my account  →'}</Button>
       <View style={styles.authLinks}>
         {mode !== 'invite' && <Pressable accessibilityRole="button" disabled={busy} onPress={() => changeMode('invite')}><Text style={styles.textLink}>Have an invitation? Join your team</Text></Pressable>}
-        {mode === 'invite' && <Pressable accessibilityRole="button" disabled={busy} onPress={() => changeMode('login')}>
+        {mode === 'login' && <Pressable accessibilityRole="button" disabled={busy} onPress={() => changeMode('forgot')}><Text style={styles.textLink}>Forgot password?</Text></Pressable>}
+        {mode === 'forgot' && <Pressable accessibilityRole="button" disabled={busy} onPress={() => changeMode('reset')}><Text style={styles.textLink}>I have a reset link</Text></Pressable>}
+        {mode !== 'login' && <Pressable accessibilityRole="button" disabled={busy} onPress={() => changeMode('login')}>
           <Text style={styles.textLink}>Already have an account? Sign in</Text>
         </Pressable>}
       </View>

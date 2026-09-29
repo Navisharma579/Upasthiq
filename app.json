@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "d523271d-a729-47c9-93fd-9ec3fda49805"
+      }
+    },
+    "android": {
+      "package": "com.navisharma.upasthiq"
+    }
+  }
+}

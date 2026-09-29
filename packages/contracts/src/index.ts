@@ -1,4 +1,11 @@
 export type Role = 'owner' | 'hr' | 'manager' | 'employee' | 'auditor';
+export interface TaxDeclaration {
+  id: string; companyId: string; employeeId: string; financialYear: string; regime: 'new' | 'old';
+  grossAnnualSalary: number; epfContribution: number; ppf: number; elss: number; lifeInsurance: number;
+  homeLoanPrincipal: number; tuitionFees: number; mediclaimSelf: number; mediclaimParents: number;
+  parentsSenior: boolean; nps: number; homeLoanInterest: number; monthlyRent: number; isMetro: boolean;
+  landlordPan: string; educationLoanInterest: number; version: number; updatedAt: string;
+}
 export type EmployeeStatus = 'invited' | 'active' | 'on_leave' | 'suspended' | 'exited';
 export type EmploymentType = 'full_time' | 'part_time' | 'contract' | 'intern';
 export interface Company { id: string; name: string; timezone: string; currency: string; }

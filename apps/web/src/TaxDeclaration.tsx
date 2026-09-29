@@ -1,21 +1,13 @@
 import { useState, useEffect } from 'react';
 import {
-  Calculator,
   CheckCircle2,
-  ChevronRight,
-  Download,
-  FileCheck,
-  HelpCircle,
-  Info,
   Percent,
   Printer,
-  RotateCcw,
   Save,
   ShieldCheck,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
-import type { Session } from '@upasthiq/contracts';
+import type { Session, TaxDeclaration as Declaration } from '@upasthiq/contracts';
+import { api, messageOf } from './api';
 import { formatCurrency } from './format';
 
 interface TaxDeclarationProps {
@@ -58,15 +50,25 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
   const [educationLoanInterest, setEducationLoanInterest] = useState(0);
 
   const [notice, setNotice] = useState('');
+  const [savedDeclarations, setSavedDeclarations] = useState<Declaration[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
-  // Load from local storage if available
+  // Server is authoritative across web and mobile. Existing local drafts remain
+  // available to their owner until explicitly saved to the shared backend.
   useEffect(() => {
-    try {
+    let active = true;
+    setLoaded(false);
+    api<{ items: Declaration[] }>('/me/tax-declarations').then(result => {
+      if (!active) return;
+      setSavedDeclarations(result.items);
       const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const d = JSON.parse(saved);
+      const d = result.items.find(item => item.financialYear === financialYear) ?? (saved ? JSON.parse(saved) as Partial<Declaration> : undefined);
+      if (d) {
         if (d.regime) setRegime(d.regime);
-        if (d.grossAnnualSalary) setGrossAnnualSalary(d.grossAnnualSalary);
+        if (d.grossAnnualSalary !== undefined) setGrossAnnualSalary(d.grossAnnualSalary);
+        if (d.epfContribution !== undefined) setEpfContribution(d.epfContribution);
+        if (d.educationLoanInterest !== undefined) setEducationLoanInterest(d.educationLoanInterest);
         if (d.ppf !== undefined) setPpf(d.ppf);
         if (d.elss !== undefined) setElss(d.elss);
         if (d.lifeInsurance !== undefined) setLifeInsurance(d.lifeInsurance);
@@ -79,18 +81,23 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
         if (d.homeLoanInterest !== undefined) setHomeLoanInterest(d.homeLoanInterest);
         if (d.monthlyRent !== undefined) setMonthlyRent(d.monthlyRent);
         if (d.isMetro !== undefined) setIsMetro(d.isMetro);
-        if (d.landlordPan) setLandlordPan(d.landlordPan);
+        if (d.landlordPan !== undefined) setLandlordPan(d.landlordPan);
       }
-    } catch {
-      // ignore parse error
-    }
-  }, [storageKey]);
+      setLoaded(true);
+    }).catch(error => { if (active) setNotice(messageOf(error)); });
+    return () => { active = false; };
+  }, [storageKey, session.company.id, financialYear]);
 
-  function handleSave() {
+  async function handleSave() {
+    if (!loaded || saving) return;
+    setSaving(true);
     try {
       const stateToSave = {
+        financialYear,
         regime,
         grossAnnualSalary,
+        epfContribution,
+        educationLoanInterest,
         ppf,
         elss,
         lifeInsurance,
@@ -104,14 +111,13 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
         monthlyRent,
         isMetro,
         landlordPan,
-        savedAt: new Date().toISOString(),
+        version: savedDeclarations.find(item => item.financialYear === financialYear)?.version ?? 0,
       };
-      localStorage.setItem(storageKey, JSON.stringify(stateToSave));
-      setNotice('IT Declaration saved successfully! Your payroll manager will review your declaration.');
-      setTimeout(() => setNotice(''), 5000);
-    } catch {
-      setNotice('Could not save declaration locally.');
-    }
+      const { declaration } = await api<{ declaration: Declaration }>('/me/tax-declarations', { method: 'PATCH', body: stateToSave });
+      setSavedDeclarations(previous => [...previous.filter(item => item.financialYear !== financialYear), declaration]);
+      setNotice('Declaration saved to your company workspace and available on your other devices.');
+    } catch (error) { setNotice(messageOf(error)); }
+    finally { setSaving(false); }
   }
 
   // Deductions Calculation
@@ -144,7 +150,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
   const oldTotalDeductions = oldStandardDeduction + eligible80C + eligible80D + eligibleNps + eligibleHomeLoanInterest + eligibleHraExemption + educationLoanInterest;
   const oldTaxableIncome = Math.max(0, grossAnnualSalary - oldTotalDeductions);
 
-  let oldTax = 0;
+  let oldTax: number;
   if (oldTaxableIncome <= 250000) {
     oldTax = 0;
   } else if (oldTaxableIncome <= 500000) {
@@ -165,7 +171,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
   const newStandardDeduction = 75000;
   const newTaxableIncome = Math.max(0, grossAnnualSalary - newStandardDeduction);
 
-  let newTax = 0;
+  let newTax: number;
   if (newTaxableIncome <= 300000) {
     newTax = 0;
   } else if (newTaxableIncome <= 700000) {
@@ -225,7 +231,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
           <button
             type="button"
             className="button button-primary"
-            onClick={handleSave}
+            onClick={handleSave} disabled={saving || !loaded}
           >
             <Save size={16} /> Save Declaration
           </button>
@@ -669,7 +675,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
               <button
                 type="button"
                 className="button button-primary"
-                onClick={handleSave}
+                onClick={handleSave} disabled={saving || !loaded}
                 style={{ padding: '8px 14px', fontSize: '13px' }}
               >
                 Submit Form
