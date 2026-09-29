@@ -1,0 +1,12 @@
+{
+  "buildCommand": "npm run build -w @upasthiq/web",
+  "outputDirectory": "apps/web/dist",
+  "framework": "vite",
+  "installCommand": "npm install --include=dev",
+  "rewrites": [
+    {
+      "source": "/v1/(.*)",
+      "destination": "/api/index"
+    }
+  ]
+}
