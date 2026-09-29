@@ -2,8 +2,8 @@
   "installCommand": "npm install --include=dev",
   "rewrites": [
     {
-      "source": "/v1/:match*",
-      "destination": "https://upasthiq.onrender.com/v1/:match*"
+      "source": "/v1/(.*)",
+      "destination": "https://upasthiq.onrender.com/v1/$1"
     }
   ]
 }
