@@ -25,7 +25,7 @@ if (!mfaKey) {
     await writeFile(keyFile, mfaKey, { flag: 'wx', mode: 0o600 });
   }
 }
-const mongoUri = process.env.MONGO_URI || 'mongodb+srv://navartansharma41_db_user:q9MHZ$u8XgK3C37@cluster0.a094wt.mongodb.net/?appName=Cluster0';
+const mongoUri = process.env.MONGODB_URI || process.env.MONGO_URI;
 const store = mongoUri ? await Store.openMongo(mongoUri, async () => emptyState()) : await Store.open(file, async () => emptyState());
 
 // Ensure default superadmin Admin12@gmail.com

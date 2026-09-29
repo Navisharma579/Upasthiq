@@ -1,10 +1,21 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
-  "installCommand": "npm install --include=dev",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "installCommand": "npm ci --include=dev --workspace=@upasthiq/web --workspace=@upasthiq/api --workspace=@upasthiq/contracts --include-workspace-root",
   "rewrites": [
     {
-      "source": "/v1/(.*)",
-      "destination": "/api/index"
+      "source": "/v1/:path*",
+      "destination": "/api/index?__upasthiq_route=/v1/:path*"
+    },
+    {
+      "source": "/activate",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/reset-password",
+      "destination": "/index.html"
     }
   ]
 }
