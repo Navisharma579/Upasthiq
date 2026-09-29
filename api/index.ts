@@ -10,7 +10,7 @@ function loadHandler() {
     const config = deploymentConfig(process.env);
     const store = await Store.openMongo(config.mongoUri, async () => emptyState());
     try {
-      const app = await buildApp({ store, mode: 'production', demoMode: false, mfaEncryptionKey: config.mfaEncryptionKey, webOrigin: config.webOrigin });
+      const app = await buildApp({ store, mode: 'production', demoMode: process.env.UPASTHIQ_DEMO === 'true', mfaEncryptionKey: config.mfaEncryptionKey, webOrigin: config.webOrigin });
       await app.ready();
       return app;
     } catch (error) { await store.close(); throw error; }

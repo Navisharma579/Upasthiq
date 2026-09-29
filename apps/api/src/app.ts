@@ -745,8 +745,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return { resetUrl, email: user.email, name: user.name };
     });
     // Never expose a recovery credential to an unauthenticated caller.
-    if (recovery) await sendAutomationEmail({ to: recovery.email, name: recovery.name, subject: 'Reset your Upasthiq password', type: 'password_reset', message: `Use this link to reset your password: ${recovery.resetUrl}\nThe link expires in one hour. If you did not request this, ignore this message.` });
-    return { ok: true, message: 'If this account exists, check your email for reset instructions. If no message arrives, contact your administrator.' };
+    if (recovery) {
+      if (!process.env.N8N_WEBHOOK_URL && !options.demoMode) {
+        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Local demonstration links are available only in demo mode.');
+      }
+      await sendAutomationEmail({ to: recovery.email, name: recovery.name, subject: 'Reset your Upasthiq password', type: 'password_reset', message: `Use this link to reset your password: ${recovery.resetUrl}\nThe link expires in one hour. If you did not request this, ignore this message.` });
+    }
+    return { ok: true, message: 'If this account exists, check your email for reset instructions. If no message arrives, contact your administrator.', resetUrl: (options.demoMode && recovery) ? recovery.resetUrl : undefined };
   });
 
   app.post('/v1/auth/reset-password', authLimit, async (request, reply) => {
@@ -1609,6 +1614,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
       const activationUrl = `${webOrigin}/activate?token=${rawToken}`;
       
+      if (!process.env.N8N_WEBHOOK_URL && !options.demoMode) {
+        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Local demonstration links are available only in demo mode.');
+      }
+
       // Fire-and-forget email automation
       sendAutomationEmail({
         to: employee.email,
@@ -1618,7 +1627,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         type: 'invitation'
       }).catch(err => console.error('Email automation failed:', err));
 
-      return { invitation: { ...invitationDto(invitation), activationUrl } };
+      return { invitation: { ...invitationDto(invitation), activationUrl: options.demoMode ? activationUrl : undefined } };
     });
     return reply.status(201).send(result);
   });
