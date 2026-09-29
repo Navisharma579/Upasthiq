@@ -1,6 +1,5 @@
 {
-  "buildCommand": "npm run build -w @upasthiq/web",
-  "outputDirectory": "apps/web/dist",
+  "buildCommand": "npm run build -w @upasthiq/web && mv apps/web/dist dist",
   "framework": "vite",
   "installCommand": "npm install --include=dev",
   "rewrites": [
