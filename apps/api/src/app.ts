@@ -131,7 +131,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').refine(va
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value && value >= '1900-01-01' && value <= '2100-12-31';
 }, 'Enter a valid calendar date between 1900 and 2100');
-const employeeSchema = z.strictObject({
+const employeeSchema = z.object({
   employeeCode: z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, 'Use letters, digits, hyphens or underscores').transform(value => value.toUpperCase()),
   firstName: label(80), lastName: label(80), email, department: label(), designation: label(),
   employmentType: z.enum(['full_time', 'part_time', 'contract', 'intern']), joinedOn: date,
@@ -150,7 +150,7 @@ const optionalEnum = <T extends readonly [string, ...string[]]>(values: T) =>
 const listQuery = z.object({ search: optionalText, department: optionalText, status: optionalEnum(employeeStatuses), ...pagination });
 const timezone = z.string().max(80).refine(value => { try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA timezone');
 
-const locationSchema = z.strictObject({
+const locationSchema = z.object({
   name: label(100),
   address: label(250),
   latitude: z.number().min(-90).max(90),
@@ -159,7 +159,7 @@ const locationSchema = z.strictObject({
   active: z.boolean().optional(),
 });
 const timeFormat = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:mm 24-hour time format');
-const shiftSchema = z.strictObject({
+const shiftSchema = z.object({
   name: label(100),
   code: z.string().trim().min(1).max(20).regex(/^[A-Za-z0-9_-]+$/).transform(v => v.toUpperCase()),
   type: z.enum(['fixed', 'flexible', 'rotational']),
@@ -171,7 +171,7 @@ const shiftSchema = z.strictObject({
   isOvernight: z.boolean(),
   active: z.boolean().optional(),
 });
-const punchLocationInputSchema = z.strictObject({
+const punchLocationInputSchema = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   accuracyMeters: z.number().min(0).max(5000).optional(),
@@ -179,7 +179,7 @@ const punchLocationInputSchema = z.strictObject({
   address: z.string().max(1000).optional(),
 });
 
-const punchInSchema = z.strictObject({
+const punchInSchema = z.object({
   workMode: z.enum(['office', 'remote', 'field']).default('office'),
   location: punchLocationInputSchema.optional(),
   deviceTimestamp: z.string().datetime().optional(),
@@ -191,7 +191,7 @@ const punchInSchema = z.strictObject({
 
 const humanize = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
-const punchOutSchema = z.strictObject({
+const punchOutSchema = z.object({
   workMode: z.enum(['office', 'remote', 'field']).optional(),
   location: punchLocationInputSchema.optional(),
   deviceTimestamp: z.string().datetime().optional(),
@@ -202,19 +202,19 @@ const punchOutSchema = z.strictObject({
 });
 
 
-const breakStartSchema = z.strictObject({
+const breakStartSchema = z.object({
   breakType: z.enum(['lunch', 'tea', 'custom']).default('lunch'),
   isPaid: z.boolean().optional(),
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
 });
 
-const breakEndSchema = z.strictObject({
+const breakEndSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
 });
 
-const punchSchema = z.strictObject({
+const punchSchema = z.object({
   type: z.enum(['punch_in', 'punch_out', 'break_start', 'break_end']),
   breakType: z.enum(['lunch', 'tea', 'custom']).optional(),
   isPaid: z.boolean().optional(),
@@ -226,7 +226,7 @@ const punchSchema = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
 });
-const attendancePolicySchema = z.strictObject({
+const attendancePolicySchema = z.object({
   name: label(100),
   allowedModes: z.array(z.enum(['office', 'remote', 'field'])).min(1),
   geofenceEnforced: z.boolean(),
@@ -238,7 +238,7 @@ const attendancePolicySchema = z.strictObject({
   paidBreakMinutes: z.number().int().min(0).max(120).optional(),
 });
 
-const offlinePunchSchema = z.strictObject({
+const offlinePunchSchema = z.object({
   eventId: identifier,
   type: z.enum(['punch_in', 'punch_out', 'break_start', 'break_end']),
   breakType: z.enum(['lunch', 'tea', 'custom']).optional(),
@@ -250,11 +250,11 @@ const offlinePunchSchema = z.strictObject({
   clientSignature: z.string().max(256).optional(),
   workMode: z.enum(['office', 'remote', 'field']).default('office'),
 });
-const syncOfflineBatchSchema = z.strictObject({
+const syncOfflineBatchSchema = z.object({
   events: z.array(offlinePunchSchema).min(1).max(50),
 });
 
-const regularizeSchema = z.strictObject({
+const regularizeSchema = z.object({
   date,
   type: z.enum(['missed_punch_in', 'missed_punch_out', 'geofence_exception', 'on_duty']),
   requestedIn: timeFormat.optional(),
@@ -262,29 +262,29 @@ const regularizeSchema = z.strictObject({
   reason: label(250),
 });
 
-const decideRegularizeSchema = z.strictObject({
+const decideRegularizeSchema = z.object({
   decision: z.enum(['approve', 'reject']),
   reason: label(250).optional(),
 });
 
-const applyLeaveSchema = z.strictObject({
+const applyLeaveSchema = z.object({
   leaveTypeId: identifier,
   startDate: date,
   endDate: date,
   reason: label(250),
 });
 
-const decideLeaveSchema = z.strictObject({
+const decideLeaveSchema = z.object({
   decision: z.enum(['approve', 'reject']),
   reason: label(250).optional(),
 });
 
-const calculatePayrollSchema = z.strictObject({
+const calculatePayrollSchema = z.object({
   month: z.number().int().min(1).max(12),
   year: z.number().int().min(2020).max(2050),
 });
 
-const finalizePayrollSchema = z.strictObject({
+const finalizePayrollSchema = z.object({
   periodId: identifier,
 });
 
@@ -708,7 +708,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.get('/v1/health/live', async () => ({ status: 'ok', mode }));
 
   app.post('/v1/auth/login', authLimit, async (request, reply) => {
-    const body = z.strictObject({ email, password: z.string().min(1).max(128), companyId: identifier.optional(), client }).parse(request.body);
+    const body = z.object({ email, password: z.string().min(1).max(128), companyId: identifier.optional(), client }).parse(request.body);
     const result = await options.store.transaction(async state => {
       const user = state.users.find(item => item.email.toLowerCase() === body.email.toLowerCase() && item.active);
       // Run the same scrypt cost for unknown identities to reduce account enumeration.
@@ -728,7 +728,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/auth/forgot-password', authLimit, async (request) => {
-    const body = z.strictObject({ email }).parse(request.body);
+    const body = z.object({ email }).parse(request.body);
     return options.store.transaction(async state => {
       const user = state.users.find(u => u.email.toLowerCase() === body.email.toLowerCase() && u.active);
       if (!user) {
@@ -744,7 +744,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/auth/reset-password', authLimit, async (request, reply) => {
-    const body = z.strictObject({
+    const body = z.object({
       token: z.string().min(32).max(128),
       password: z.string().min(6, 'Use at least 6 characters').max(128),
       client,
@@ -777,7 +777,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/admins', async (request, reply) => {
     const result = await options.store.transaction(async state => {
       const actor = identity(state, request, ['owner']);
-      const body = z.strictObject({ name: label(160), email, password }).parse(request.body);
+      const body = z.object({ name: label(160), email, password }).parse(request.body);
       if (state.users.some(item => item.email === body.email) || state.employees.some(item => item.companyId === actor.membership.companyId && item.email === body.email)) throw new ApiError(409, 'ACCOUNT_EXISTS', 'This email is already in use. Existing employee roles can be managed separately.');
       const user: UserRecord = { id: randomUUID(), name: body.name, email: body.email, passwordHash: await hashPassword(body.password), active: true };
       const membership: Membership = { id: randomUUID(), companyId: actor.membership.companyId, userId: user.id, role: 'hr', active: true };
@@ -812,7 +812,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }));
 
   app.post('/v1/auth/mfa/verify', { config: { rateLimit: { max: 8, timeWindow: '1 minute' } } }, async request => {
-    const body = z.strictObject({ code: z.string().regex(/^\d{6}$/, 'Enter the six-digit authenticator code') }).parse(request.body);
+    const body = z.object({ code: z.string().regex(/^\d{6}$/, 'Enter the six-digit authenticator code') }).parse(request.body);
     return options.store.transaction(state => {
       const actor = identity(state, request, undefined, true);
       if (!mfaKey) throw new ApiError(503, 'MFA_NOT_CONFIGURED', 'MFA encryption is not configured on this development server.');
@@ -837,7 +837,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { company: publicCompany(state, actor.membership.companyId) };
   }));
   app.patch('/v1/company', async request => {
-    const body = z.strictObject({ name: label(120), timezone }).parse(request.body);
+    const body = z.object({ name: label(120), timezone }).parse(request.body);
     return options.store.transaction(state => {
       const actor = identity(state, request, ['owner']);
       const company = state.companies.find(item => item.id === actor.membership.companyId)!;
@@ -857,7 +857,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
   app.get('/v1/employees/:id', async request => {
-    const { id } = z.strictObject({ id: identifier }).parse(request.params);
+    const { id } = z.object({ id: identifier }).parse(request.params);
     return options.store.read(state => {
       const actor = identity(state, request, ['owner', 'hr', 'manager', 'employee']);
       return { employee: employeeDto(state, employeeById(state, actor, id), actor) };
@@ -919,7 +919,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.patch('/v1/employees/:id', async request => {
     return options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
-      const { id } = z.strictObject({ id: identifier }).parse(request.params);
+      const { id } = z.object({ id: identifier }).parse(request.params);
       const { version, hasAccount: _ha, invitationPending: _ip, ...body } = employeeSchema.extend({ version: z.number().int().positive().optional() }).parse(request.body);
       const employee = employeeById(state, actor, id);
       assertEmployeeManageable(state, actor, id);
@@ -994,7 +994,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.delete('/v1/employees/:id', async request => {
     return options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
-      const { id } = z.strictObject({ id: identifier }).parse(request.params);
+      const { id } = z.object({ id: identifier }).parse(request.params);
       const employee = state.employees.find(e => e.id === id && e.companyId === actor.membership.companyId);
       if (!employee) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
       assertEmployeeManageable(state, actor, id);
@@ -1031,8 +1031,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.patch('/v1/employees/:id/role', async request => {
     return options.store.transaction(state => {
       const actor = identity(state, request, ['owner']);
-      const { id } = z.strictObject({ id: identifier }).parse(request.params);
-      const { role } = z.strictObject({ role: z.enum(['hr', 'employee']) }).parse(request.body);
+      const { id } = z.object({ id: identifier }).parse(request.params);
+      const { role } = z.object({ role: z.enum(['hr', 'employee']) }).parse(request.body);
       const membership = state.memberships.find(m => m.companyId === actor.membership.companyId && m.employeeId === id && m.active);
       if (!membership) throw new ApiError(404, 'MEMBERSHIP_NOT_FOUND', 'This employee does not have an active user account.');
       if (membership.role === 'owner') throw new ApiError(403, 'PROTECTED_ACCOUNT', 'Super Admin roles cannot be changed through employee administration.');
@@ -1047,8 +1047,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/employees/:id/reset-password', async request => {
     return options.store.transaction(async state => {
       const actor = identity(state, request, MANAGE);
-      const { id } = z.strictObject({ id: identifier }).parse(request.params);
-      const body = z.strictObject({ password: z.string().min(6, 'Password must be at least 6 characters').max(128) }).parse(request.body);
+      const { id } = z.object({ id: identifier }).parse(request.params);
+      const body = z.object({ password: z.string().min(6, 'Password must be at least 6 characters').max(128) }).parse(request.body);
       assertEmployeeManageable(state, actor, id);
       const employee = employeeById(state, actor, id);
       const membership = state.memberships.find(m => m.companyId === actor.membership.companyId && m.employeeId === id && m.active);
@@ -1067,8 +1067,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/employees/:id/account', async (request, reply) => {
     const result = await options.store.transaction(async state => {
       const actor = identity(state, request, MANAGE);
-      const { id } = z.strictObject({ id: identifier }).parse(request.params);
-      const body = z.strictObject({ password }).parse(request.body);
+      const { id } = z.object({ id: identifier }).parse(request.params);
+      const body = z.object({ password }).parse(request.body);
       const employee = employeeById(state, actor, id);
       assertEmployeeManageable(state, actor, id);
       if (['suspended', 'exited'].includes(employee.status)) throw new ApiError(409, 'EMPLOYEE_INACTIVE', 'Reactivate this employee before granting login access.');
@@ -1126,7 +1126,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }));
 
   app.patch('/v1/me/profile', async request => {
-    const body = z.strictObject({
+    const body = z.object({
       phone: phone.unwrap().optional(),
       address: z.string().trim().max(300).optional(),
       emergencyContactName: z.string().trim().max(100).optional(),
@@ -1340,7 +1340,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/me/leave/requests/:id/cancel', async request => {
-    const params = z.strictObject({ id: identifier }).parse(request.params);
+    const params = z.object({ id: identifier }).parse(request.params);
     return options.store.transaction(async state => {
       const actor = identity(state, request);
       const req = state.leaveRequests.find(r => r.id === params.id && r.companyId === actor.membership.companyId);
@@ -1420,7 +1420,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }));
 
   app.post('/v1/me/documents', async (request, reply) => {
-    const body = z.strictObject({
+    const body = z.object({
       title: label(150),
       category: z.enum(['appointment', 'id_proof', 'education', 'payslip', 'tax', 'handbook', 'other']),
       fileName: label(150),
@@ -1532,7 +1532,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
   app.post('/v1/invitations', async (request, reply) => {
-    const body = z.strictObject({
+    const body = z.object({
       employeeId: identifier,
       role: z.enum(['hr', 'employee']).default('employee').optional(),
     }).parse(request.body);
@@ -1581,7 +1581,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.status(201).send(result);
   });
   app.post('/v1/invitations/accept', authLimit, async (request, reply) => {
-    const body = z.strictObject({ token: z.string().min(32).max(128), name: label(160), password, client }).parse(request.body);
+    const body = z.object({ token: z.string().min(32).max(128), name: label(160), password, client }).parse(request.body);
     const created = await options.store.transaction(async state => {
       const invitation = state.invitations.find(item => item.tokenHash === digest(body.token) && item.status === 'pending' && Date.parse(item.expiresAt) > clock());
       if (!invitation) throw new ApiError(400, 'INVITATION_INVALID', 'This invitation is invalid, expired or already used. Request a new invitation.');
@@ -1632,7 +1632,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.patch('/v1/locations/:id', async request => {
-    const { id } = z.strictObject({ id: identifier }).parse(request.params);
+    const { id } = z.object({ id: identifier }).parse(request.params);
     const body = locationSchema.partial().parse(request.body);
     return options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
@@ -1645,7 +1645,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.delete('/v1/locations/:id', async request => {
-    const { id } = z.strictObject({ id: identifier }).parse(request.params);
+    const { id } = z.object({ id: identifier }).parse(request.params);
     return options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
       const loc = state.locations.find(l => l.id === id && l.companyId === actor.membership.companyId);
@@ -1687,7 +1687,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.patch('/v1/shifts/:id', async request => {
-    const { id } = z.strictObject({ id: identifier }).parse(request.params);
+    const { id } = z.object({ id: identifier }).parse(request.params);
     const body = shiftSchema.partial().parse(request.body);
     return options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
@@ -2131,7 +2131,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/attendance/detail/:employeeId/:date', async request => {
-    const params = z.strictObject({
+    const params = z.object({
       employeeId: identifier,
       date,
     }).parse(request.params);
@@ -2204,7 +2204,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/attendance/:date', async request => {
-    const params = z.strictObject({ date }).parse(request.params);
+    const params = z.object({ date }).parse(request.params);
     return options.store.read(state => {
       const actor = identity(state, request);
       const employeeId = actor.membership.employeeId;
@@ -2291,7 +2291,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }));
 
   app.get('/v1/attendance/history', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       employeeId: identifier.optional(),
       from: date.optional(),
       to: date.optional(),
@@ -2471,7 +2471,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/attendance/regularize', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['pending', 'approved', 'rejected']).optional(),
       ...pagination,
     }).parse(request.query);
@@ -2507,7 +2507,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/attendance/regularize/:id/decide', async request => {
-    const params = z.strictObject({ id: identifier }).parse(request.params);
+    const params = z.object({ id: identifier }).parse(request.params);
     const body = decideRegularizeSchema.parse(request.body);
 
     return options.store.transaction(async state => {
@@ -2706,7 +2706,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/leaves/requests', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
       ...pagination,
     }).parse(request.query);
@@ -2744,7 +2744,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/leaves/requests/:id/decide', async request => {
-    const params = z.strictObject({ id: identifier }).parse(request.params);
+    const params = z.object({ id: identifier }).parse(request.params);
     const body = decideLeaveSchema.parse(request.body);
 
     return options.store.transaction(async state => {
@@ -2830,7 +2830,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.post('/v1/leaves/requests/:id/cancel', async request => {
-    const params = z.strictObject({ id: identifier }).parse(request.params);
+    const params = z.object({ id: identifier }).parse(request.params);
     return options.store.transaction(async state => {
       const actor = identity(state, request);
       const req = state.leaveRequests.find(r => r.id === params.id && r.companyId === actor.membership.companyId);
@@ -3037,7 +3037,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/payroll/payslips', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       month: z.coerce.number().int().min(1).max(12).optional(),
       year: z.coerce.number().int().min(2020).max(2050).optional(),
       employeeId: identifier.optional(),
@@ -3078,7 +3078,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // ═══════════════════════════════════════════════════════════════
 
   // ──── Job Openings ────────────────────────────────────────────
-  const jobSchema = z.strictObject({
+  const jobSchema = z.object({
     title: label(120),
     department: label(100),
     location: label(120),
@@ -3094,7 +3094,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/jobs', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['draft', 'open', 'paused', 'closed', 'archived']).optional(),
       department: optionalText,
       search: optionalText,
@@ -3159,7 +3159,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   // ──── Applications (ATS) ─────────────────────────────────────
-  const applicationSchema = z.strictObject({
+  const applicationSchema = z.object({
     jobId: identifier,
     candidateName: label(120),
     candidateEmail: email,
@@ -3174,7 +3174,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.get('/v1/jobs/:jobId/applications', async request => {
     const jobId = identifier.parse((request.params as { jobId: string }).jobId);
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['applied', 'shortlisted', 'interview', 'offer', 'hired', 'rejected', 'withdrawn']).optional(),
       search: optionalText, ...pagination,
     }).parse(request.query);
@@ -3216,7 +3216,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.patch('/v1/applications/:id/stage', async request => {
     const id = identifier.parse((request.params as { id: string }).id);
-    const body = z.strictObject({
+    const body = z.object({
       status: z.enum(['applied', 'shortlisted', 'interview', 'offer', 'hired', 'rejected', 'withdrawn']),
       stageNotes: z.string().trim().max(2000).optional(),
       rejectionReason: z.string().trim().max(1000).optional(),
@@ -3235,7 +3235,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   // ──── Onboarding Tasks ────────────────────────────────────────
-  const onboardingTaskSchema = z.strictObject({
+  const onboardingTaskSchema = z.object({
     title: label(200),
     description: z.string().trim().max(2000).default(''),
     category: z.enum(['documents', 'equipment', 'access', 'training', 'compliance', 'other']),
@@ -3280,7 +3280,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.patch('/v1/onboarding/tasks/:taskId', async request => {
     const taskId = identifier.parse((request.params as { taskId: string }).taskId);
-    const body = z.strictObject({
+    const body = z.object({
       status: z.enum(['pending', 'in_progress', 'completed', 'blocked']).optional(),
       notes: z.string().trim().max(2000).optional(),
       dueDate: date.optional(),
@@ -3302,7 +3302,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   // ──── Asset Management ────────────────────────────────────────
-  const assetSchema = z.strictObject({
+  const assetSchema = z.object({
     name: label(150),
     category: z.enum(['laptop', 'phone', 'monitor', 'keyboard', 'mouse', 'sim', 'vehicle', 'other']),
     serialNumber: z.string().trim().max(100).optional(),
@@ -3315,7 +3315,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/assets', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['available', 'assigned', 'under_repair', 'retired']).optional(),
       category: z.enum(['laptop', 'phone', 'monitor', 'keyboard', 'mouse', 'sim', 'vehicle', 'other']).optional(),
       employeeId: identifier.optional(),
@@ -3370,7 +3370,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/assets/:id/assign', async request => {
     const id = identifier.parse((request.params as { id: string }).id);
-    const body = z.strictObject({ employeeId: identifier }).parse(request.body);
+    const body = z.object({ employeeId: identifier }).parse(request.body);
     return options.store.transaction(state => {
       const actor = identity(state, request);
       if (!MANAGE.includes(actor.membership.role)) throw { statusCode: 403, code: 'FORBIDDEN', message: 'Access denied.' };
@@ -3408,7 +3408,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   // ──── Announcements ───────────────────────────────────────────
-  const announcementSchema = z.strictObject({
+  const announcementSchema = z.object({
     title: label(200),
     body: z.string().trim().min(1).max(10000),
     priority: z.enum(['low', 'normal', 'high', 'urgent']).default('normal'),
@@ -3491,7 +3491,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   // ──── Helpdesk Tickets ────────────────────────────────────────
-  const ticketSchema = z.strictObject({
+  const ticketSchema = z.object({
     subject: label(200),
     description: z.string().trim().min(10).max(5000),
     category: z.enum(['payroll', 'leave', 'attendance', 'benefits', 'it_support', 'policy', 'grievance', 'other']),
@@ -3499,7 +3499,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/tickets', async request => {
-    const query = z.strictObject({
+    const query = z.object({
       status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
       category: z.enum(['payroll', 'leave', 'attendance', 'benefits', 'it_support', 'policy', 'grievance', 'other']).optional(),
       mine: z.coerce.boolean().optional(),
@@ -3554,7 +3554,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.patch('/v1/tickets/:id', async request => {
     const id = identifier.parse((request.params as { id: string }).id);
-    const body = z.strictObject({
+    const body = z.object({
       status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
       assignedTo: identifier.optional(),
       resolution: z.string().trim().max(3000).optional(),
@@ -3580,7 +3580,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/tickets/:id/comments', async (request, reply) => {
     const ticketId = identifier.parse((request.params as { id: string }).id);
-    const body = z.strictObject({
+    const body = z.object({
       body: z.string().trim().min(1).max(3000),
       isInternal: z.boolean().default(false),
     }).parse(request.body);
