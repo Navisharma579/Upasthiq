@@ -24,6 +24,13 @@ function Button({ title, onPress, disabled }: { title: string; onPress: () => vo
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && { opacity: 0.45 }]}><Text style={styles.buttonText}>{title}</Text></Pressable>;
 }
 
+import { LeavesScreen } from './screens/LeavesScreen';
+import { TaxScreen } from './screens/TaxScreen';
+import { PayrollScreen } from './screens/PayrollScreen';
+import { PeopleScreen } from './screens/PeopleScreen';
+import { HelpdeskScreen } from './screens/HelpdeskScreen';
+import { HolidaysScreen } from './screens/HolidaysScreen';
+
 export function WorkspaceTools({ session, onError }: { session: Session; onError: (error: unknown) => Promise<void> }) {
   const [selected, setSelected] = useState<string | null>(null);
   const screen = visibleScreens(session).find(s => s.id === selected);
@@ -174,3 +181,4 @@ const styles = StyleSheet.create({
   modal: { padding: 24, paddingTop: 60, paddingBottom: 60, gap: 20 }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   choice: { borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', padding: 12 }, chosen: { backgroundColor: '#102B55' },
 });
+
