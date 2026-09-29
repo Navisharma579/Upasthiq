@@ -349,7 +349,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.setNotFoundHandler((request, reply) => reply.status(404).send({ code: 'NOT_FOUND', message: 'Resource not found.', requestId: request.id }));
 
   function requiresMfa(identity: Identity): boolean {
-    return !identity.session.mfaVerified && (!!identity.user.mfaSecret || (!demoMode && PRIVILEGED.includes(identity.membership.role)));
+    return !identity.session.mfaVerified && !!identity.user.mfaSecret;
   }
 
   function identity(state: State, request: FastifyRequest, allowed?: Role[], allowPendingMfa = false): Identity {
@@ -420,7 +420,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   function beginSession(state: State, user: UserRecord, membership: Membership, sessionClient: 'web' | 'mobile', request: FastifyRequest) {
     const rawToken = token();
-    const requireMfa = !!user.mfaSecret || (!demoMode && PRIVILEGED.includes(membership.role));
+    const requireMfa = !!user.mfaSecret;
     const session: SessionRecord = { id: randomUUID(), tokenHash: digest(rawToken), userId: user.id, companyId: membership.companyId, client: sessionClient, csrfToken: token(), expiresAt: new Date(clock() + (requireMfa ? TEN_MINUTES : EIGHT_HOURS)).toISOString(), mfaVerified: false };
     state.sessions = state.sessions.filter(item => Date.parse(item.expiresAt) > clock());
     const own = state.sessions.filter(item => item.userId === user.id);
