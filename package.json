@@ -40,8 +40,14 @@
     }
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.2",
+    "@fastify/cors": "^11.3.0",
+    "@fastify/rate-limit": "^11.2.0",
+    "fastify": "^5.12.5",
     "image-size": "^1.2.1",
-    "typescript": "^5.9.3"
+    "mongodb": "^7.7.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.6.5"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
