@@ -60,7 +60,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     return body as T;
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    throw new ApiError('Cannot reach your workspace. Check your connection and API address. The result could not be confirmed; refresh or retry the same pending punch when connected.', 0, 'OFFLINE');
+    throw new ApiError('Cannot reach your workspace. Check your internet connection and verify that the API server is accessible.', 0, 'OFFLINE');
   } finally {
     clearTimeout(timeout);
   }
