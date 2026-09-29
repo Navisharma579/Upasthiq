@@ -147,7 +147,7 @@ const pagination = { page: z.coerce.number().int().min(1).max(100_000).default(1
 const optionalText = z.string().trim().max(100).optional().transform(val => val || undefined);
 const optionalEnum = <T extends readonly [string, ...string[]]>(values: T) =>
   z.preprocess(val => (val === '' ? undefined : val), z.enum(values).optional());
-const listQuery = z.strictObject({ search: optionalText, department: optionalText, status: optionalEnum(employeeStatuses), ...pagination });
+const listQuery = z.object({ search: optionalText, department: optionalText, status: optionalEnum(employeeStatuses), ...pagination });
 const timezone = z.string().max(80).refine(value => { try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; } }, 'Use a valid IANA timezone');
 
 const locationSchema = z.strictObject({
@@ -1494,7 +1494,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   const auditDto = ({ id, action, actorName, targetLabel, createdAt, requestId }: AuditEvent): AuditEvent => ({ id, action, actorName, targetLabel, createdAt, requestId });
   app.get('/v1/audit-events', async request => {
-    const query = z.strictObject(pagination).parse(request.query);
+    const query = z.object(pagination).parse(request.query);
     return options.store.read(state => {
       const actor = identity(state, request, ['owner', 'hr', 'auditor']);
       const items = state.audit.filter(item => item.companyId === actor.membership.companyId).reverse();
@@ -1524,7 +1524,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   const invitationDto = ({ id, employeeId, email, role, status, expiresAt }: InvitationRecord): Invitation => ({ id, employeeId, email, role, status, expiresAt });
   app.get('/v1/invitations', async request => {
-    const query = z.strictObject(pagination).parse(request.query);
+    const query = z.object(pagination).parse(request.query);
     return options.store.read(state => {
       const actor = identity(state, request, MANAGE);
       const items = state.invitations.filter(item => item.companyId === actor.membership.companyId).reverse();
@@ -2584,7 +2584,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/leaves/balances', async request => {
-    const query = z.strictObject({ employeeId: identifier.optional() }).parse(request.query);
+    const query = z.object({ employeeId: identifier.optional() }).parse(request.query);
     return options.store.read(state => {
       const actor = identity(state, request);
       const targetEmpId = query.employeeId || actor.membership.employeeId;
@@ -3418,7 +3418,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/announcements', async request => {
-    const query = z.strictObject({ ...pagination, active: z.coerce.boolean().optional() }).parse(request.query);
+    const query = z.object({ ...pagination, active: z.coerce.boolean().optional() }).parse(request.query);
     return options.store.read(state => {
       const actor = identity(state, request);
       let list = state.announcements.filter(a => a.companyId === actor.membership.companyId);
