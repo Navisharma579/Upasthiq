@@ -8,7 +8,8 @@
     "start": "tsx src/server.ts",
     "reset:local": "tsx scripts/reset-local.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build": "echo 'No build step required'"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
