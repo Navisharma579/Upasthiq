@@ -297,7 +297,6 @@ export interface AppOptions { store: Store; demoMode?: boolean; mode?: 'developm
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const mode = options.mode ?? (process.env.NODE_ENV === 'production' ? 'production' : 'development');
-  const demoMode = options.demoMode === true;
   const webOrigin = options.webOrigin ?? 'http://localhost:5173';
   const allowedOrigins = new Set([
     webOrigin,
@@ -381,7 +380,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'POST /v1/auth/mfa/enroll', 'POST /v1/auth/mfa/verify',
         'GET /v1/company',
         'GET /v1/employees', 'GET /v1/employees/:id',
-        'GET /v1/me', 'GET /v1/me/profile', 'PATCH /v1/me/profile', 'GET /v1/me/activity', 'GET /v1/me/dashboard',
+        'GET /v1/me', 'GET /v1/me/profile', 'PATCH /v1/me/profile', 'GET /v1/me/activity', 'GET /v1/me/dashboard', 'GET /v1/me/workspace',
         'GET /v1/me/shifts', 'GET /v1/me/leave', 'POST /v1/me/leave/apply', 'POST /v1/me/leave/:id/cancel',
         'POST /v1/me/leave/requests', 'POST /v1/me/leave/requests/:id/cancel',
         'GET /v1/me/payslips', 'GET /v1/me/documents', 'POST /v1/me/documents', 'GET /v1/me/documents/:id/download',
@@ -561,14 +560,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   }
 
-  function computeLiveState(state: State, companyId: string, employeeId: string, currentTimeMs: number): AttendanceLiveState {
+  function computeLiveState(state: State, companyId: string, employeeId: string, currentTimeMs: number, targetDate?: string): AttendanceLiveState {
 
     const shift = getEmployeeShift(state, companyId, employeeId);
     const company = state.companies.find(c => c.id === companyId);
     const tz = company?.timezone || DEFAULT_TIMEZONE;
-    const todayStr = getTodayDateInTimezone(currentTimeMs, tz);
+    const openSession = state.workSessions.find(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
+    const todayStr = targetDate ?? openSession?.date ?? getTodayDateInTimezone(currentTimeMs, tz);
+    const daySessions = new Set(state.workSessions.filter(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.date === todayStr).map(ws => ws.id));
     const punches = state.punches
-      .filter(p => p.companyId === companyId && p.employeeId === employeeId && getTodayDateInTimezone(Date.parse(p.timestamp), tz) === todayStr)
+      .filter(p => p.companyId === companyId && p.employeeId === employeeId && (p.workSessionId ? daySessions.has(p.workSessionId) : getTodayDateInTimezone(Date.parse(p.timestamp), tz) === todayStr))
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     let currentState: 'idle' | 'clocked_in' | 'on_break' | 'clocked_out' = 'idle';
@@ -638,12 +639,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
   }
 
-  function recalculateDailyAttendance(state: State, companyId: string, employeeId: string, currentTimeMs: number): DailyAttendance {
+  function recalculateDailyAttendance(state: State, companyId: string, employeeId: string, currentTimeMs: number, targetDate?: string): DailyAttendance {
     const shift = getEmployeeShift(state, companyId, employeeId);
     const company = state.companies.find(c => c.id === companyId);
     const tz = company?.timezone || DEFAULT_TIMEZONE;
-    const todayStr = getTodayDateInTimezone(currentTimeMs, tz);
-    const live = computeLiveState(state, companyId, employeeId, currentTimeMs);
+    const openSession = state.workSessions.find(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
+    const todayStr = targetDate ?? openSession?.date ?? getTodayDateInTimezone(currentTimeMs, tz);
+    const live = computeLiveState(state, companyId, employeeId, currentTimeMs, todayStr);
 
     const firstInPunch = live.todayPunches.find(p => p.type === 'punch_in');
     const firstIn = firstInPunch?.timestamp;
@@ -662,9 +664,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (totalWorkMinutes >= shift.halfDayMinutes || live.state === 'clocked_in' || live.state === 'on_break') {
         status = 'present';
         const [shiftHour, shiftMin] = shift.startTime.split(':').map(Number);
-        const shiftStartDate = new Date(firstIn);
-        shiftStartDate.setUTCHours(shiftHour, shiftMin + shift.graceMinutes, 0, 0);
-        if (Date.parse(firstIn) > shiftStartDate.getTime()) {
+        const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(firstIn));
+        const [localHour, localMinute] = localTime.split(':').map(Number);
+        if (localHour * 60 + localMinute > shiftHour * 60 + shiftMin + shift.graceMinutes) {
           status = 'late';
         }
       } else if (lastOut && totalWorkMinutes < shift.halfDayMinutes) {
@@ -1134,6 +1136,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const actor = identity(state, request);
     const employee = state.employees.find(item => item.id === actor.membership.employeeId && item.companyId === actor.membership.companyId);
     return { employee: employee ? employeeDto(state, employee, actor) : null };
+  }));
+
+  app.get('/v1/me/workspace', async request => options.store.read(state => {
+    const actor = identity(state, request);
+    const employee = state.employees.find(e => e.id === actor.membership.employeeId && e.companyId === actor.membership.companyId);
+    const policy = state.attendancePolicies.find(p => p.companyId === actor.membership.companyId && p.active) ?? {
+      id: 'default-policy', companyId: actor.membership.companyId, name: 'Default Attendance Policy',
+      allowedModes: ['office'], geofenceEnforced: true, selfieRequired: false, overtimeEnabled: true, cutoffDay: 25, active: true,
+    };
+    return {
+      employee: employee ? employeeDto(state, employee, actor) : null,
+      live: employee ? computeLiveState(state, actor.membership.companyId, employee.id, clock()) : null,
+      policy, serverTime: now(),
+    };
   }));
 
   app.patch('/v1/me/profile', async request => {
@@ -1761,7 +1777,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       id: 'default-policy',
       companyId: actor.membership.companyId,
       name: 'Default Attendance Policy',
-      allowedModes: ['office', 'remote', 'field'],
+      allowedModes: ['office'],
       geofenceEnforced: true,
       selfieRequired: false,
       overtimeEnabled: true,
@@ -1804,7 +1820,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return employee;
   }
 
-  app.get('/v1/attendance/live', async request => options.store.transaction(async state => {
+  app.get('/v1/attendance/live', async request => options.store.read(state => {
     const actor = identity(state, request);
     const employee = ensureActorEmployee(state, actor);
     return computeLiveState(state, actor.membership.companyId, employee.id, clock());
@@ -1820,6 +1836,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (body.idempotencyKey) {
       const existing = state.punches.find(p => p.companyId === actor.membership.companyId && p.employeeId === employee.id && p.idempotencyKey === body.idempotencyKey);
       if (existing) {
+        if (existing.type !== 'punch_in') throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'This receipt key belongs to a different attendance action.');
         return { ok: true, punch: existing, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()), idempotent: true };
       }
     }
@@ -1928,6 +1945,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (body.idempotencyKey) {
       const existing = state.punches.find(p => p.companyId === actor.membership.companyId && p.employeeId === employee.id && p.idempotencyKey === body.idempotencyKey);
       if (existing) {
+        if (existing.type !== 'punch_out') throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'This receipt key belongs to a different attendance action.');
         return { ok: true, punch: existing, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()), idempotent: true };
       }
     }
@@ -2022,7 +2040,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
 
     state.punches.push(punch);
-    const daily = recalculateDailyAttendance(state, actor.membership.companyId, employee.id, clock());
+    const daily = recalculateDailyAttendance(state, actor.membership.companyId, employee.id, clock(), activeSession?.date);
     audit(state, request, actor, 'attendance.punch_out', `${employee.firstName} ${employee.lastName} · Out`);
     return { ok: true, punch, session: activeSession, daily, dailyAttendance: daily, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()) };
   }
@@ -2033,6 +2051,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (body.idempotencyKey) {
       const existing = state.punches.find(p => p.companyId === actor.membership.companyId && p.employeeId === employee.id && p.idempotencyKey === body.idempotencyKey);
       if (existing) {
+        if (existing.type !== 'break_start') throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'This receipt key belongs to a different attendance action.');
         return { ok: true, punch: existing, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()), idempotent: true };
       }
     }
@@ -2090,6 +2109,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (body.idempotencyKey) {
       const existing = state.punches.find(p => p.companyId === actor.membership.companyId && p.employeeId === employee.id && p.idempotencyKey === body.idempotencyKey);
       if (existing) {
+        if (existing.type !== 'break_end') throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'This receipt key belongs to a different attendance action.');
         return { ok: true, punch: existing, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()), idempotent: true };
       }
     }
@@ -2199,12 +2219,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         throw new ApiError(403, 'ACCESS_DENIED', 'You do not have permission to inspect detailed attendance for this employee.');
       }
 
+      const timezone = state.companies.find(c => c.id === actor.membership.companyId)?.timezone ?? DEFAULT_TIMEZONE;
+      const sessionIds = new Set(state.workSessions.filter(s => s.companyId === actor.membership.companyId && s.employeeId === targetEmp.id && s.date === params.date).map(s => s.id));
       const dayPunches = state.punches
-        .filter(p => p.companyId === actor.membership.companyId && p.employeeId === targetEmp.id && p.timestamp.slice(0, 10) === params.date)
+        .filter(p => p.companyId === actor.membership.companyId && p.employeeId === targetEmp.id && (p.workSessionId ? sessionIds.has(p.workSessionId) : getTodayDateInTimezone(Date.parse(p.timestamp), timezone) === params.date))
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
       const sessions = state.workSessions.filter(s => s.companyId === actor.membership.companyId && s.employeeId === targetEmp.id && s.date === params.date);
-      const breaks = state.breakSessions.filter(b => b.companyId === actor.membership.companyId && b.employeeId === targetEmp.id && b.startTime.slice(0, 10) === params.date);
+      const breaks = state.breakSessions.filter(b => b.companyId === actor.membership.companyId && b.employeeId === targetEmp.id && sessionIds.has(b.workSessionId));
       const daily = state.dailyAttendance.find(d => d.companyId === actor.membership.companyId && d.employeeId === targetEmp.id && d.date === params.date);
       const shift = getEmployeeShift(state, actor.membership.companyId, targetEmp.id);
       const regularization = state.regularizations.find(r => r.companyId === actor.membership.companyId && r.employeeId === targetEmp.id && r.date === params.date);
@@ -2346,8 +2368,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       employeeId: identifier.optional(),
       from: date.optional(),
       to: date.optional(),
+      status: z.enum(['present', 'late', 'half_day', 'absent', 'on_leave']).optional(),
       ...pagination,
     }).parse(request.query);
+    if (query.from && query.to && query.from > query.to) throw new ApiError(400, 'INVALID_DATE_RANGE', 'Start date must be on or before end date.');
 
     return options.store.read(state => {
       const actor = identity(state, request);
@@ -2359,12 +2383,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
 
       const targetIds = query.employeeId ? [query.employeeId] : [...allowedIds];
+      // Project active shifts on the read clone so live minutes stay current,
+      // without writes on each refresh or rewriting approved/finalized records.
+      for (const work of state.workSessions.filter(ws => ws.companyId === actor.membership.companyId && targetIds.includes(ws.employeeId) && ws.status === 'active')) {
+        const locked = state.payrollPeriods.some(p => p.companyId === work.companyId && ['finalized', 'published'].includes(p.status) && work.date >= p.startDate && work.date <= p.endDate);
+        const corrected = state.regularizations.some(r => r.companyId === work.companyId && r.employeeId === work.employeeId && r.date === work.date && r.status === 'approved');
+        if (!locked && !corrected) recalculateDailyAttendance(state, work.companyId, work.employeeId, clock(), work.date);
+      }
       const records = state.dailyAttendance.filter(d =>
         d.companyId === actor.membership.companyId &&
         targetIds.includes(d.employeeId) &&
         (!query.from || d.date >= query.from) &&
-        (!query.to || d.date <= query.to)
-      ).sort((a, b) => b.date.localeCompare(a.date));
+        (!query.to || d.date <= query.to) &&
+        (!query.status || d.status === query.status)
+      ).sort((a, b) => b.date.localeCompare(a.date) || a.employeeId.localeCompare(b.employeeId));
 
       const paged = records.slice((query.page - 1) * query.limit, query.page * query.limit);
       const items = paged.map(record => {
@@ -2375,7 +2407,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         };
       });
 
-      return { items, total: records.length };
+      return { items, total: records.length, summary: {
+        days: records.length,
+        workedMinutes: records.reduce((sum, d) => sum + d.totalWorkMinutes, 0),
+        breakMinutes: records.reduce((sum, d) => sum + d.breakMinutes, 0),
+        overtimeMinutes: records.reduce((sum, d) => sum + (d.overtimeMinutes ?? 0), 0),
+        present: records.filter(d => d.status === 'present').length,
+        late: records.filter(d => d.status === 'late').length,
+        halfDay: records.filter(d => d.status === 'half_day').length,
+        absent: records.filter(d => d.status === 'absent').length,
+        onLeave: records.filter(d => d.status === 'on_leave').length,
+      } };
     });
   });
 

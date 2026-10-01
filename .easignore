@@ -1,6 +1,11 @@
 node_modules/
 dist/
 **/dist/
+**/dist-test/
+**/android/.gradle/
+**/android/build/
+**/android/app/build/
+**/android/local.properties
 .expo/
 **/.expo/
 .env

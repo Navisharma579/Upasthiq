@@ -2,16 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator, AppState, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
-  RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, Linking,
+  RefreshControl, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import type { TextInputProps } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { AttendanceLiveState, AttendancePolicy, AuditEvent, DailyAttendance, Employee, PunchEvent, PunchLocation, Session, WorkMode } from '@upasthiq/contracts';
+import type { AttendanceLiveState, AttendancePolicy, AuditEvent, Employee, PunchEvent, PunchLocation, Session, WorkMode } from '@upasthiq/contracts';
 import { api, ApiError, clearToken, persistSession, restoreToken } from './src/api';
 import { initials, invitationToken, readableStatus, validateEmail, validateMfa, validatePassword, validatePhone } from './src/validation';
 import { availableWorkModes, durationLabel, locationInput, nextPunch, timeLabel } from './src/attendance';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { AttendanceHistory } from './src/AttendanceHistory';
 import { WorkspaceTools } from './src/WorkspaceTools';
 // Metro resolves bundled image assets through require.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -58,20 +60,6 @@ function Detail({ label, value }: { label: string; value?: string }) {
     <Text selectable style={styles.detailValue}>{value || 'Not provided'}</Text></View>;
 }
 
-function LocationDetail({ label, location }: { label: string; location?: PunchLocation }) {
-  if (!location) return null;
-  const address = location.address || `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`;
-  const url = `https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`;
-  return (
-    <View style={styles.detail}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Pressable onPress={() => Linking.openURL(url)}>
-        <Text style={[styles.detailValue, { color: palette.primary, textDecorationLine: 'underline' }]}>📍 {address}</Text>
-      </Pressable>
-    </View>
-  );
-}
-
 export default function App() {
   return <SafeAreaProvider><WorkspaceApp /></SafeAreaProvider>;
 }
@@ -86,12 +74,14 @@ function WorkspaceApp() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<Tab>('home');
+  const contentScroll = useRef<ScrollView>(null);
+  useEffect(() => { contentScroll.current?.scrollTo({ y: 0, animated: false }); }, [tab]);
   const [profile, setProfile] = useState<Employee | null>(null);
   const [live, setLive] = useState<AttendanceLiveState | null>(null);
   const [policy, setPolicy] = useState<AttendancePolicy | null>(null);
-  const [history, setHistory] = useState<DailyAttendance[]>([]);
-  const [historyPage, setHistoryPage] = useState(1);
-  const [historyTotal, setHistoryTotal] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const actionLock = useRef(false);
+  const refreshSequence = useRef(0);
   const [activity, setActivity] = useState<AuditEvent[]>([]);
   const [workMode, setWorkMode] = useState<WorkMode>('office');
   const [pendingPunch, setPendingPunch] = useState<{ path: string; body: { workMode: WorkMode; client: 'mobile'; idempotencyKey: string; location?: PunchLocation } } | null>(null);
@@ -114,7 +104,6 @@ function WorkspaceApp() {
     setProfile(null);
     setLive(null);
     setPolicy(null);
-    setHistory([]);
     setActivity([]);
     setPendingPunch(null);
     setPendingBreak(null);
@@ -157,7 +146,6 @@ function WorkspaceApp() {
     generation.current += 1;
     setProfile(null);
     setLive(null);
-    setHistory([]);
     setActivity([]);
     setWorkspaceLoaded(false);
     setPendingPunch(null);
@@ -171,32 +159,21 @@ function WorkspaceApp() {
 
   const loadWorkspace = useCallback(async () => {
     const currentGeneration = generation.current;
+    const sequence = ++refreshSequence.current;
     setRefreshing(true);
     setError('');
     try {
-      const self = await api<{ employee: Employee | null }>('/me/profile');
-      if (generation.current !== currentGeneration) return;
-      setProfile(self.employee);
-      setPhone(self.employee?.phone ?? '');
-      setAddress(self.employee?.address ?? '');
-      setEmergencyName(self.employee?.emergencyContactName ?? '');
-      setEmergencyPhone(self.employee?.emergencyContactPhone ?? '');
-      if (self.employee) {
-        const [attendance, configuration, records, events] = await Promise.all([
-          api<AttendanceLiveState>('/attendance/live'),
-          api<{ policy: AttendancePolicy }>('/attendance/policy'),
-          api<{ items: DailyAttendance[]; total: number }>(`/attendance/history?employeeId=${encodeURIComponent(self.employee.id)}&page=1&limit=20`),
-          api<{ items: AuditEvent[]; total: number }>('/me/activity'),
-        ]);
-        if (generation.current !== currentGeneration) return;
-        setLive(attendance);
-        setPolicy(configuration.policy);
-        setWorkMode(attendance.activeWorkSession?.workMode ?? configuration.policy.allowedModes[0] ?? 'office');
-        setHistory(records.items);
-        setHistoryTotal(records.total);
-        setHistoryPage(1);
-        setActivity(events.items);
-      }
+      const result = await api<{ employee: Employee | null; live: AttendanceLiveState | null; policy: AttendancePolicy }>('/me/workspace');
+      if (generation.current !== currentGeneration || sequence !== refreshSequence.current) return;
+      setProfile(result.employee);
+      setPhone(result.employee?.phone ?? '');
+      setAddress(result.employee?.address ?? '');
+      setEmergencyName(result.employee?.emergencyContactName ?? '');
+      setEmergencyPhone(result.employee?.emergencyContactPhone ?? '');
+      setLive(result.live);
+      setPolicy(result.policy);
+      setWorkMode(result.live?.activeWorkSession?.workMode ?? result.policy.allowedModes[0] ?? 'office');
+      setRevision(n => n + 1);
       setWorkspaceLoaded(true);
     } catch (caught) { if (generation.current === currentGeneration) await handleError(caught); }
     finally { if (generation.current === currentGeneration) setRefreshing(false); }
@@ -208,19 +185,21 @@ function WorkspaceApp() {
 
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active' && session && !session.mfaRequired) void loadWorkspace();
+      if (state === 'active' && !actionLock.current && session && !session.mfaRequired) void loadWorkspace();
     });
     return () => listener.remove();
   }, [session, loadWorkspace]);
 
   async function run(action: () => Promise<void>) {
-    if (busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
+    refreshSequence.current += 1;
     setBusy(true);
     setError('');
     setMessage('');
     try { await action(); }
     catch (caught) { await handleError(caught); }
-    finally { setBusy(false); }
+    finally { actionLock.current = false; setBusy(false); }
   }
 
   function enrollMfa() {
@@ -254,15 +233,13 @@ function WorkspaceApp() {
     });
   }
 
-  function loadHistory(page: number) {
-    if (!profile) return;
-    void run(async () => {
-      const result = await api<{ items: DailyAttendance[]; total: number }>(`/attendance/history?employeeId=${encodeURIComponent(profile.id)}&page=${page}&limit=20`);
-      setHistory(result.items);
-      setHistoryTotal(result.total);
-      setHistoryPage(page);
-    });
-  }
+  useEffect(() => {
+    if (!session || session.mfaRequired || tab !== 'activity') return;
+    let active = true;
+    api<{ items: AuditEvent[] }>('/me/activity').then(result => { if (active) setActivity(result.items); })
+      .catch(e => { if (active) void handleError(e); });
+    return () => { active = false; };
+  }, [session, tab, revision, handleError]);
 
   function punch() {
     setConfirmPunch(false);
@@ -278,14 +255,15 @@ function WorkspaceApp() {
         if (mode === 'office' && policy.geofenceEnforced) {
           const permission = await Location.requestForegroundPermissionsAsync();
           if (permission.status !== 'granted') throw new Error('Location permission is required for office attendance. Enable it in device settings, then try again. No punch was sent.');
-          const fix = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-          const reverse = await Location.reverseGeocodeAsync({ latitude: fix.coords.latitude, longitude: fix.coords.longitude }).catch(() => []);
-          let address: string | undefined;
-          if (reverse && reverse.length > 0) {
-            const r = reverse[0];
-            address = [r.name, r.street, r.city, r.region, r.country].filter(Boolean).join(', ');
-          }
-          location = locationInput(fix.coords.latitude, fix.coords.longitude, fix.coords.accuracy, fix.timestamp, address);
+          const recent = await Location.getLastKnownPositionAsync({ maxAge: 15000, requiredAccuracy: 30 });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const fix = recent ?? await Promise.race([
+              Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+              new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Location is taking too long. Move near an open area and retry. No punch was sent.')), 15000); }),
+            ]);
+            location = locationInput(fix.coords.latitude, fix.coords.longitude, fix.coords.accuracy, fix.timestamp);
+          } finally { if (timer) clearTimeout(timer); }
         }
         command = { path: `/attendance/${next}`, body: { workMode: mode, client: 'mobile', idempotencyKey: `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`, ...(location ? { location } : {}) } };
         setPendingPunch(command);
@@ -295,7 +273,7 @@ function WorkspaceApp() {
         setLive(result.live);
         setPendingPunch(null);
         setMessage(`${readableStatus(result.punch.type)} confirmed at ${timeLabel(result.punch.timestamp, session!.company.timezone)}. Receipt: ${result.punch.receiptToken}`);
-        await loadWorkspace();
+        setRevision(n => n + 1);
       } catch (caught) {
         if (caught instanceof ApiError && caught.status > 0 && caught.status < 500) setPendingPunch(null);
         throw caught;
@@ -318,9 +296,10 @@ function WorkspaceApp() {
       const command = pendingBreak ?? { path: live?.state === 'on_break' ? '/attendance/break/end' : '/attendance/break/start', key: `mobile-break-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` };
       setPendingBreak(command);
       try {
-        await api(command.path, { method: 'POST', body: { client: 'mobile', idempotencyKey: command.key } });
+        const result = await api<{ live: AttendanceLiveState }>(command.path, { method: 'POST', body: { client: 'mobile', idempotencyKey: command.key } });
+        setLive(result.live);
         setPendingBreak(null);
-        await loadWorkspace();
+        setRevision(n => n + 1);
         setMessage(command.path.endsWith('/end') ? 'Break ended.' : 'Break started.');
       } catch (caught) {
         if (caught instanceof ApiError && caught.status > 0 && caught.status < 500) setPendingBreak(null);
@@ -364,7 +343,7 @@ function WorkspaceApp() {
   return <View style={[styles.app, { paddingTop: insets.top }]}>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 28 }]}
+      <ScrollView ref={contentScroll} contentContainerStyle={[styles.content, { paddingBottom: 28 }]}
         keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         refreshControl={session && !session.mfaRequired ? <RefreshControl refreshing={refreshing} onRefresh={() => void loadWorkspace()} tintColor={palette.primary} /> : undefined}>
         {top}
@@ -394,31 +373,28 @@ function WorkspaceApp() {
                   <Text style={styles.avatarText}>{initials(session.user.name)}</Text>
                 </Pressable>
               </View>
-              <View style={styles.heroCard}>
-                <View style={styles.heroTop}><Text style={styles.heroEyebrow}>YOUR DAY, AT A GLANCE</Text><Text style={styles.heroStar}>✳</Text></View>
-                <Text style={styles.heroTitle}>{live ? readableStatus(live.state) : 'Ready for your day?'}</Text>
-                <Text style={styles.heroBody}>{live?.sessionStart ? `Session started at ${timeLabel(live.sessionStart, session.company.timezone)}.` : 'Record your attendance and keep track of your own workday.'}</Text>
-                <View pointerEvents="none" style={styles.heroCircle} />
-              </View>
               {refreshing && !workspaceLoaded ? <ActivityIndicator color={palette.primary} style={styles.loading} /> : !workspaceLoaded ? <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing}>Load my workspace</Button> : !profile ? <Button onPress={() => setTab('workspace')}>Open workspace management</Button> : <>
                 <View style={styles.statsRow}>
-                  <View style={styles.statCard}><Text style={styles.statSymbol}>↗</Text><Text style={styles.statValue}>{durationLabel(live?.totalWorkedSeconds ?? 0)}</Text><Text style={styles.statLabel}>Worked today</Text></View>
-                  <View style={styles.statCard}><Text style={styles.statSymbol}>◎</Text><Text style={styles.statValue}>{live?.todayPunches.length ?? 0}</Text><Text style={styles.statLabel}>My punches today</Text></View>
+                  <View style={styles.statCard}><Text style={styles.statSymbol}>↗</Text><Text style={styles.statValue}>{durationLabel(live?.totalWorkedSeconds ?? 0)}</Text><Text style={styles.statLabel}>Worked this shift day</Text></View>
+                  <View style={styles.statCard}><Text style={styles.statSymbol}>◎</Text><Text style={styles.statValue}>{live?.todayPunches.length ?? 0}</Text><Text style={styles.statLabel}>Confirmed punches</Text></View>
                 </View>
                 <View style={styles.card}>
                   <Text style={styles.sectionTitle}>My attendance</Text>
+                  <Text style={styles.cardTitle}>{live ? readableStatus(live.state) : 'Ready for your day'}</Text>
+                  <Text style={styles.body}>{live?.sessionStart ? `Started at ${timeLabel(live.sessionStart, session.company.timezone)}` : 'Choose your work mode and punch in to start.'}</Text>
                   <Text style={styles.hint}>Times are confirmed by your company server in {session.company.timezone}. Pull down to refresh.</Text>
                   {!live?.activeWorkSession && <View style={styles.roadmapChips}>{availableWorkModes(policy).map(mode => <Pressable key={mode} accessibilityRole="radio" accessibilityState={{ checked: workMode === mode, disabled: busy || Boolean(pendingPunch) }} disabled={busy || Boolean(pendingPunch)}
                     onPress={() => setWorkMode(mode)} style={[styles.roadmapChip, workMode === mode && styles.selectedMode]}><Text style={[styles.roadmapChipText, workMode === mode && styles.selectedModeText]}>{readableStatus(mode)}</Text></Pressable>)}</View>}
                   {live?.activeWorkSession && <Detail label="Current work mode" value={readableStatus(live.activeWorkSession.workMode)} />}
                   {policy?.geofenceEnforced && (live?.activeWorkSession?.workMode ?? workMode) === 'office' && <Text style={styles.hint}>Office punches use your current foreground location to verify the workplace. Location is captured only when you confirm a punch.</Text>}
-                  {(live?.state === 'clocked_in' || live?.state === 'on_break' || pendingBreak) && <Button variant="secondary" onPress={changeBreak} busy={busy} disabled={refreshing || Boolean(pendingPunch)}>{pendingBreak ? 'Retry pending break' : live?.state === 'on_break' ? 'End break' : 'Start break'}</Button>}
+                  {(live?.state === 'clocked_in' || live?.state === 'on_break' || pendingBreak) && <Button variant="secondary" onPress={changeBreak} busy={busy} disabled={refreshing || Boolean(pendingPunch)}>{pendingBreak ? 'Retry pending break' : live?.state === 'on_break' ? 'End break to resume work' : 'Start break'}</Button>}
                   {pendingPunch && <Notice error>The last punch has not been confirmed. Retry the same request to retrieve its receipt without creating a duplicate.</Notice>}
                   <Button onPress={() => setConfirmPunch(true)} busy={busy} disabled={refreshing || Boolean(pendingBreak) || !nextPunch(live) || !policy || Boolean(policy.selfieRequired) || !availableWorkModes(policy).length}>
                     {pendingPunch ? 'Retry pending punch' : nextPunch(live) === 'punch-out' ? 'Punch out  →' : 'Punch in  →'}
                   </Button>
                   {policy?.selfieRequired && <Notice>Your policy requires selfie verification. Contact your administrator for an approved attendance method.</Notice>}
                   <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing} disabled={busy}>Refresh attendance</Button>
+                  <Pressable accessibilityRole="button" onPress={() => setTab('attendance')} style={{ padding: 12 }}><Text style={styles.textLink}>View attendance history →</Text></Pressable>
                 </View>
               </>}
               <View style={styles.card}>
@@ -429,24 +405,7 @@ function WorkspaceApp() {
                 <Detail label="Timezone" value={session.company.timezone} />
               </View>
             </>}
-            {tab === 'attendance' && <>
-              <Text style={styles.eyebrow}>YOUR TIME, IN ONE PLACE</Text><Text style={styles.pageTitle}>My attendance.</Text>
-              <Text style={styles.body}>Your attendance records, recorded in {session.company.timezone}.</Text>
-              <Button variant="secondary" onPress={() => void loadWorkspace()} busy={refreshing} disabled={busy}>Refresh my records</Button>
-              {!history.length ? <Notice>{workspaceLoaded ? 'No attendance records yet. Your confirmed punches will appear here.' : 'Your attendance has not loaded yet. Refresh to try again.'}</Notice> : history.map(record => <View key={record.id} style={styles.card}>
-                <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{record.date}</Text><View style={styles.smallBadge}><Text style={styles.smallBadgeText}>{readableStatus(record.status)}</Text></View></View>
-                <Detail label="First punch in" value={timeLabel(record.firstPunchIn, session.company.timezone)} />
-                <LocationDetail label="Punch in location" location={record.firstPunchInLocation} />
-                <Detail label="Last punch out" value={timeLabel(record.lastPunchOut, session.company.timezone)} />
-                <LocationDetail label="Punch out location" location={record.lastPunchOutLocation} />
-                <Detail label="Worked" value={durationLabel(record.totalWorkMinutes * 60)} />
-                <Detail label="Breaks" value={durationLabel(record.breakMinutes * 60)} />
-              </View>)}
-              {historyTotal > 20 && <View style={styles.card}><Text style={styles.hint}>Page {historyPage} of {Math.ceil(historyTotal / 20)} · {historyTotal} records</Text>
-                <Button variant="secondary" onPress={() => loadHistory(historyPage - 1)} disabled={historyPage === 1} busy={busy}>Previous</Button>
-                <Button variant="secondary" onPress={() => loadHistory(historyPage + 1)} disabled={historyPage * 20 >= historyTotal} busy={busy}>Next</Button>
-              </View>}
-            </>}
+            {tab === 'attendance' && <AttendanceHistory session={session} revision={revision} onError={handleError} />}
             {tab === 'activity' && <>
               <Text style={styles.eyebrow}>YOUR WORKSPACE JOURNAL</Text><Text style={styles.pageTitle}>My activity.</Text>
               <Text style={styles.body}>Recent actions for your account. Only your own activity appears here.</Text>
@@ -458,6 +417,7 @@ function WorkspaceApp() {
             </>}
             {tab === 'profile' && <>
               <Text style={styles.eyebrow}>A PLACE FOR YOUR DETAILS</Text><Text style={styles.pageTitle}>My profile.</Text>
+              <View style={styles.card}><Button variant="secondary" onPress={() => setTab('activity')}>My activity →</Button><Button variant="secondary" onPress={() => setTab('security')}>Account & security →</Button></View>
               <View style={styles.profileCard}><View style={styles.largeAvatar}><Text style={styles.largeAvatarText}>{initials(session.user.name)}</Text></View>
                 <Text style={styles.cardTitle}>{session.user.name}</Text><Text style={styles.body}>{session.user.email}</Text>
                 <View style={styles.smallBadge}><Text style={styles.smallBadgeText}>{readableStatus(session.user.role)}</Text></View>
@@ -514,12 +474,13 @@ function WorkspaceApp() {
       </ScrollView>
     </KeyboardAvoidingView>
     {session && !session.mfaRequired && <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-      {([{ id: 'home', title: 'Home', icon: '⌂' }, { id: 'attendance', title: 'Time', icon: '◷' }, { id: 'workspace', title: 'Workspace', icon: '▦' }, { id: 'activity', title: 'Activity', icon: '≡' }, { id: 'profile', title: 'Profile', icon: '◎' }, { id: 'security', title: 'Security', icon: '◇' }] as const).map(item => <Pressable
-        key={item.id} accessibilityRole="tab" accessibilityState={{ selected: tab === item.id }} onPress={() => { setTab(item.id); setError(''); setMessage(''); }}
-        style={[styles.tab, tab === item.id && styles.activeTab]}>
-        <Text style={[styles.tabIcon, tab === item.id && styles.activeTabText]}>{item.icon}</Text>
-        <Text style={[styles.tabText, tab === item.id && styles.activeTabText]}>{item.title}</Text>
-      </Pressable>)}
+      {([{ id: 'home', title: 'Today', icon: 'home-outline' }, { id: 'attendance', title: 'Attendance', icon: 'calendar-outline' }, { id: 'workspace', title: 'Workspace', icon: 'grid-outline' }, { id: 'profile', title: 'Profile', icon: 'person-circle-outline' }] as const).map(item => {
+        const selected = tab === item.id || (item.id === 'profile' && (tab === 'activity' || tab === 'security'));
+        return <Pressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => { setTab(item.id); setError(''); setMessage(''); }} style={[styles.tab, { minHeight: 56 }, selected && styles.activeTab]}>
+          <Ionicons name={item.icon} size={23} color={selected ? '#15803D' : '#64748B'} />
+          <Text style={[styles.tabText, selected && styles.activeTabText]}>{item.title}</Text>
+        </Pressable>;
+      })}
     </View>}
     <Modal visible={Boolean(confirmLogout)} transparent animationType="fade" onRequestClose={() => setConfirmLogout(null)}>
       <View style={styles.modalBackdrop}><View style={styles.modalCard} accessibilityViewIsModal>

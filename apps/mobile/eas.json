@@ -2,6 +2,7 @@
   "cli": { "version": ">= 24.8.0", "appVersionSource": "remote" },
   "build": {
     "preview": {
+      "autoIncrement": true,
       "distribution": "internal",
       "environment": "preview",
       "android": { "buildType": "apk" },

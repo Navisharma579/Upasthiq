@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { Session } from '@upasthiq/contracts';
 import { api } from './api';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { payslipHtml } from './payslip';
@@ -24,20 +25,31 @@ function Button({ title, onPress, disabled }: { title: string; onPress: () => vo
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && { opacity: 0.45 }]}><Text style={styles.buttonText}>{title}</Text></Pressable>;
 }
 
-import { LeavesScreen } from './screens/LeavesScreen';
-import { TaxScreen } from './screens/TaxScreen';
-import { PayrollScreen } from './screens/PayrollScreen';
-import { PeopleScreen } from './screens/PeopleScreen';
-import { HelpdeskScreen } from './screens/HelpdeskScreen';
-import { HolidaysScreen } from './screens/HolidaysScreen';
+const featureGroups = [
+  { title: 'Time & leave', icon: 'calendar-outline' as const, ids: ['shifts', 'balances', 'leaves', 'regularizations', 'holidays', 'team-attendance'] },
+  { title: 'Pay & documents', icon: 'wallet-outline' as const, ids: ['payslips', 'tax', 'documents', 'payroll', 'tax-review'] },
+  { title: 'Stay connected', icon: 'chatbubbles-outline' as const, ids: ['requests', 'announcements', 'helpdesk'] },
+  { title: 'Manage company', icon: 'business-outline' as const, ids: ['overview', 'people', 'admins', 'company', 'audit'] },
+];
 
 export function WorkspaceTools({ session, onError }: { session: Session; onError: (error: unknown) => Promise<void> }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const screen = visibleScreens(session).find(s => s.id === selected);
   if (!screen) return <View style={styles.gap}>
     <Text style={styles.title}>Your workspace</Text>
     <Text style={styles.muted}>Features available to your {session.user.role === 'owner' ? 'Super Admin' : session.user.role} account.</Text>
-    {visibleScreens(session).map(s => <Button key={s.id} title={`${s.title}  →`} onPress={() => setSelected(s.id)} />)}
+    <TextInput accessibilityLabel="Find a workspace feature" placeholder="Search leave, payslips, help…" value={search} onChangeText={setSearch} style={styles.input} />
+    {featureGroups.map(group => {
+      const items = visibleScreens(session).filter(s => group.ids.includes(s.id) && s.title.toLowerCase().includes(search.trim().toLowerCase()));
+      if (!items.length) return null;
+      return <View key={group.title} style={styles.gap}><Text style={styles.groupTitle}>{group.title}</Text><View style={styles.grid}>
+        {items.map(item => <Pressable key={item.id} accessibilityRole="button" onPress={() => setSelected(item.id)} style={({ pressed }) => [styles.feature, pressed && { opacity: 0.65 }]}>
+          <View style={styles.featureIcon}><Ionicons name={group.icon} size={24} color="#15803D" /></View><Text style={styles.featureTitle}>{item.title}</Text><Ionicons name="arrow-forward" size={17} color="#64748B" />
+        </Pressable>)}
+      </View></View>;
+    })}
+    {!visibleScreens(session).some(s => s.title.toLowerCase().includes(search.trim().toLowerCase())) && <Text style={styles.muted}>No matching feature. Try a different word.</Text>}
   </View>;
   return <View style={styles.gap}><Button title="← All workspace features" onPress={() => setSelected(null)} />
     <ResourceScreen key={`${session.company.id}:${session.user.id}:${screen.id}`} screen={screen} session={session} onError={onError} />
@@ -172,6 +184,11 @@ function ActionForm({ action, row, saved, close, onError }: { action: ActionSpec
 }
 
 const styles = StyleSheet.create({
+  groupTitle: { fontSize: 16, fontWeight: '700', color: '#102B55', marginTop: 12 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  feature: { width: '47%', flexGrow: 1, padding: 16, minHeight: 136, borderRadius: 20, backgroundColor: 'white', borderWidth: 1, borderColor: '#E2E8F0', gap: 12 },
+  featureIcon: { backgroundColor: '#ECFDF3', padding: 10, borderRadius: 14, alignSelf: 'flex-start' },
+  featureTitle: { fontSize: 15, fontWeight: '600', color: '#102B55', flex: 1 },
   gap: { gap: 12 }, title: { fontSize: 26, fontWeight: '700', color: '#102B55' }, muted: { color: '#64748B', lineHeight: 22 },
   card: { padding: 20, gap: 12, borderRadius: 18, backgroundColor: 'white', borderWidth: 1, borderColor: '#E2E8F0' },
   label: { color: '#64748B', fontSize: 12, marginBottom: 4 }, value: { color: '#1E293B', fontSize: 15, lineHeight: 23 },

@@ -8,7 +8,10 @@
     "userInterfaceStyle": "light",
     "scheme": "upasthiq",
     "newArchEnabled": true,
-    "ios": { "supportsTablet": true, "bundleIdentifier": "com.navisharma.upasthiq" },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.navisharma.upasthiq"
+    },
     "android": {
       "package": "com.navisharma.upasthiq",
       "edgeToEdgeEnabled": true,
@@ -17,10 +20,21 @@
         "backgroundColor": "#ffffff"
       }
     },
-    "web": { "bundler": "metro", "output": "single", "name": "Upasthiq Mobile", "favicon": "./assets/icon.png" },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Upasthiq Mobile",
+      "favicon": "./assets/icon.png"
+    },
     "plugins": [
       "expo-secure-store",
-      ["expo-location", { "locationWhenInUsePermission": "Upasthiq uses your location when you punch in or out to verify your workplace." }]
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Upasthiq uses your location when you punch in or out to verify your workplace."
+        }
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "extra": {
       "eas": {
