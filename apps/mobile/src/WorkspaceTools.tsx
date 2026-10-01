@@ -184,18 +184,18 @@ function ActionForm({ action, row, saved, close, onError }: { action: ActionSpec
 }
 
 const styles = StyleSheet.create({
-  groupTitle: { fontSize: 16, fontWeight: '700', color: '#102B55', marginTop: 12 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  feature: { width: '47%', flexGrow: 1, padding: 16, minHeight: 136, borderRadius: 20, backgroundColor: 'white', borderWidth: 1, borderColor: '#E2E8F0', gap: 12 },
-  featureIcon: { backgroundColor: '#ECFDF3', padding: 10, borderRadius: 14, alignSelf: 'flex-start' },
-  featureTitle: { fontSize: 15, fontWeight: '600', color: '#102B55', flex: 1 },
-  gap: { gap: 12 }, title: { fontSize: 26, fontWeight: '700', color: '#102B55' }, muted: { color: '#64748B', lineHeight: 22 },
-  card: { padding: 20, gap: 12, borderRadius: 18, backgroundColor: 'white', borderWidth: 1, borderColor: '#E2E8F0' },
-  label: { color: '#64748B', fontSize: 12, marginBottom: 4 }, value: { color: '#1E293B', fontSize: 15, lineHeight: 23 },
-  button: { backgroundColor: '#102B55', borderRadius: 12, padding: 14 }, buttonText: { color: 'white', fontWeight: '600', textAlign: 'center' },
-  input: { borderColor: '#CBD5E1', borderWidth: 1, borderRadius: 10, padding: 14, backgroundColor: 'white', color: '#1E293B' },
-  error: { color: '#B91C1C', backgroundColor: '#FEF2F2', padding: 14, borderRadius: 10 }, success: { color: '#166534', padding: 10 },
-  modal: { padding: 24, paddingTop: 60, paddingBottom: 60, gap: 20 }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  choice: { borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', padding: 12 }, chosen: { backgroundColor: '#102B55' },
+  groupTitle: { fontSize: 13, fontWeight: '800', color: '#94A3B8', marginTop: 16, letterSpacing: 1.2, textTransform: 'uppercase' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
+  feature: { width: '47%', flexGrow: 1, padding: 20, minHeight: 142, borderRadius: 24, backgroundColor: 'white', shadowColor: '#102B55', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.05, shadowRadius: 16, elevation: 4, gap: 14, borderWidth: 1, borderColor: 'rgba(226, 232, 240, 0.5)' },
+  featureIcon: { backgroundColor: '#F0FDF4', padding: 12, borderRadius: 16, alignSelf: 'flex-start' },
+  featureTitle: { fontSize: 16, fontWeight: '700', color: '#102B55', flex: 1, letterSpacing: -0.3 },
+  gap: { gap: 16 }, title: { fontSize: 32, fontWeight: '800', color: '#102B55', letterSpacing: -1 }, muted: { color: '#64748B', lineHeight: 22, fontSize: 14 },
+  card: { padding: 22, gap: 14, borderRadius: 24, backgroundColor: 'white', shadowColor: '#102B55', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.04, shadowRadius: 12, elevation: 3, borderWidth: 1, borderColor: 'rgba(226, 232, 240, 0.4)' },
+  label: { color: '#94A3B8', fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }, value: { color: '#0F172A', fontSize: 15, fontWeight: '500', lineHeight: 24 },
+  button: { backgroundColor: '#102B55', borderRadius: 16, padding: 16, shadowColor: '#102B55', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 8, elevation: 4 }, buttonText: { color: 'white', fontWeight: '700', fontSize: 15, textAlign: 'center' },
+  input: { borderColor: '#E2E8F0', borderWidth: 1, borderRadius: 16, padding: 16, backgroundColor: '#F8FAFC', color: '#0F172A', fontSize: 15, fontWeight: '500' },
+  error: { color: '#DC2626', backgroundColor: '#FEF2F2', padding: 16, borderRadius: 12, borderWidth: 1, borderColor: '#FECACA', overflow: 'hidden' }, success: { color: '#15803D', backgroundColor: '#F0FDF4', padding: 16, borderRadius: 12, borderWidth: 1, borderColor: '#BBF7D0', overflow: 'hidden' },
+  modal: { padding: 24, paddingTop: 60, paddingBottom: 60, gap: 24, backgroundColor: '#F8FAFC' }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  choice: { borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 12, paddingHorizontal: 16, backgroundColor: 'white' }, chosen: { backgroundColor: '#102B55', borderColor: '#102B55' },
 });
 

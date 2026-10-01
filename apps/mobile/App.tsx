@@ -343,7 +343,7 @@ function WorkspaceApp() {
   return <View style={[styles.app, { paddingTop: insets.top }]}>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView ref={contentScroll} contentContainerStyle={[styles.content, { paddingBottom: 28 }]}
+      <ScrollView ref={contentScroll} contentContainerStyle={[styles.content, { paddingBottom: 110 }]}
         keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         refreshControl={session && !session.mfaRequired ? <RefreshControl refreshing={refreshing} onRefresh={() => void loadWorkspace()} tintColor={palette.primary} /> : undefined}>
         {top}
@@ -473,14 +473,18 @@ function WorkspaceApp() {
         <Text style={styles.footer}>Made for people. Built for better work.</Text>
       </ScrollView>
     </KeyboardAvoidingView>
-    {session && !session.mfaRequired && <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-      {([{ id: 'home', title: 'Today', icon: 'home-outline' }, { id: 'attendance', title: 'Attendance', icon: 'calendar-outline' }, { id: 'workspace', title: 'Workspace', icon: 'grid-outline' }, { id: 'profile', title: 'Profile', icon: 'person-circle-outline' }] as const).map(item => {
+    {session && !session.mfaRequired && <View style={[styles.tabBarWrapper, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View style={styles.tabBar}>
+      {([{ id: 'home', title: 'Today', icon: 'home-outline', activeIcon: 'home' }, { id: 'attendance', title: 'Attendance', icon: 'calendar-outline', activeIcon: 'calendar' }, { id: 'workspace', title: 'Workspace', icon: 'grid-outline', activeIcon: 'grid' }, { id: 'profile', title: 'Profile', icon: 'person-circle-outline', activeIcon: 'person-circle' }] as const).map(item => {
         const selected = tab === item.id || (item.id === 'profile' && (tab === 'activity' || tab === 'security'));
-        return <Pressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => { setTab(item.id); setError(''); setMessage(''); }} style={[styles.tab, { minHeight: 56 }, selected && styles.activeTab]}>
-          <Ionicons name={item.icon} size={23} color={selected ? '#15803D' : '#64748B'} />
+        return <Pressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => { setTab(item.id); setError(''); setMessage(''); }} style={styles.tab}>
+          <View style={[styles.tabIconWrapper, selected && styles.activeTabIconWrapper]}>
+            <Ionicons name={selected ? item.activeIcon : item.icon} size={24} color={selected ? palette.primary : '#64748B'} />
+          </View>
           <Text style={[styles.tabText, selected && styles.activeTabText]}>{item.title}</Text>
         </Pressable>;
       })}
+      </View>
     </View>}
     <Modal visible={Boolean(confirmLogout)} transparent animationType="fade" onRequestClose={() => setConfirmLogout(null)}>
       <View style={styles.modalBackdrop}><View style={styles.modalCard} accessibilityViewIsModal>
@@ -613,8 +617,9 @@ const styles = StyleSheet.create({
   largeAvatar: { width: 74, height: 74, borderRadius: 25, backgroundColor: palette.primary, alignItems: 'center', justifyContent: 'center', marginBottom: 4 }, largeAvatarText: { fontSize: 26, fontWeight: '700', color: palette.white },
   secretBox: { backgroundColor: palette.soft, borderRadius: 12, padding: 14, gap: 12 }, secretText: { fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: palette.primary, fontSize: 15, lineHeight: 25, letterSpacing: 1 },
   loading: { padding: 20 }, footer: { fontSize: 10, color: palette.muted, textAlign: 'center', paddingVertical: 10 },
-  tabBar: { borderTopWidth: 1, borderColor: palette.border, backgroundColor: palette.white, paddingTop: 10, paddingHorizontal: 22, flexDirection: 'row', justifyContent: 'center', gap: 10 },
-  tab: { flex: 1, maxWidth: 160, alignItems: 'center', borderRadius: 15, paddingVertical: 7, gap: 2 }, activeTab: { backgroundColor: '#EBF2FE' }, tabIcon: { fontSize: 23, color: palette.muted, lineHeight: 27 }, tabText: { fontSize: 10, color: palette.muted, fontWeight: '600' }, activeTabText: { color: palette.primary, fontWeight: '700' },
+  tabBarWrapper: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 20, backgroundColor: 'transparent' },
+  tabBar: { backgroundColor: 'rgba(255, 255, 255, 0.98)', flexDirection: 'row', justifyContent: 'space-between', borderRadius: 28, paddingVertical: 8, paddingHorizontal: 12, shadowColor: '#102B55', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.12, shadowRadius: 24, elevation: 12, borderWidth: 1, borderColor: 'rgba(16, 43, 85, 0.06)' },
+  tab: { flex: 1, maxWidth: 76, alignItems: 'center', paddingVertical: 4, gap: 4 }, activeTab: { }, tabIconWrapper: { width: 48, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' }, activeTabIconWrapper: { backgroundColor: '#EBF2FE' }, tabIcon: { fontSize: 23, color: palette.muted, lineHeight: 27 }, tabText: { fontSize: 10, color: '#64748B', fontWeight: '600' }, activeTabText: { color: palette.primary, fontWeight: '800' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(16, 43, 85, 0.65)', justifyContent: 'center', alignItems: 'center', padding: 26 },
   modalCard: { width: '100%', maxWidth: 430, padding: 25, borderRadius: 25, backgroundColor: palette.white, gap: 19 },
 });
