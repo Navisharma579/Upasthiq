@@ -12,6 +12,9 @@ import { PeopleScreen } from './screens/PeopleScreen';
 import { HelpdeskScreen } from './screens/HelpdeskScreen';
 import { RegularizationScreen } from './screens/RegularizationScreen';
 import { HolidaysScreen } from './screens/HolidaysScreen';
+import { TaxScreen } from './screens/TaxScreen';
+import { AnnouncementsScreen } from './screens/AnnouncementsScreen';
+import { AssetsScreen } from './screens/AssetsScreen';
 import { actionBody, visibleActions, visibleScreens, type ActionSpec, type Choice, type Row, type ScreenSpec } from './workspace';
 
 function label(key: string) { return key.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()); }
@@ -35,7 +38,7 @@ const featureGroups = [
   { title: 'Time & leave', icon: 'calendar-outline' as const, ids: ['shifts', 'balances', 'leaves', 'regularizations', 'holidays', 'team-attendance'] },
   { title: 'Pay & documents', icon: 'wallet-outline' as const, ids: ['payslips', 'tax', 'documents', 'payroll', 'tax-review'] },
   { title: 'Stay connected', icon: 'chatbubbles-outline' as const, ids: ['requests', 'announcements', 'helpdesk'] },
-  { title: 'Manage company', icon: 'business-outline' as const, ids: ['overview', 'people', 'admins', 'company', 'audit'] },
+  { title: 'Manage company', icon: 'business-outline' as const, ids: ['overview', 'people', 'admins', 'assets', 'company', 'audit'] },
 ];
 
 export function WorkspaceTools({ session, onError }: { session: Session; onError: (error: unknown) => Promise<void> }) {
@@ -69,16 +72,20 @@ export function WorkspaceTools({ session, onError }: { session: Session; onError
   if (selected === 'helpdesk') {
     return <HelpdeskScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
   }
+  if (selected === 'announcements') {
+    return <AnnouncementsScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'assets') {
+    return <AssetsScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
   if (selected === 'regularizations') {
     return <RegularizationScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
   }
+  if (selected === 'tax' || selected === 'tax-review') {
+    return <TaxScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
   if (selected === 'holidays') {
-    return (
-      <View style={styles.gap}>
-        <Button title="← All workspace features" onPress={() => setSelected(null)} />
-        <HolidaysScreen session={session} onError={onError} />
-      </View>
-    );
+    return <HolidaysScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
   }
   return <View style={styles.gap}><Button title="← All workspace features" onPress={() => setSelected(null)} />
     <ResourceScreen key={`${session.company.id}:${session.user.id}:${screen.id}`} screen={screen} session={session} onError={onError} />

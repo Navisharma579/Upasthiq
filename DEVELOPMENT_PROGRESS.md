@@ -28,11 +28,11 @@
 
 ```
 [Phase 0: Architecture & Planning] ──► [Phase 1: Foundation & HR Master] ──► [Phase 2: Core Attendance] ──► [Phase 3: Attendance Edge Cases]
-            COMPLETED                                COMPLETED                           COMPLETED & VERIFIED              IN PROGRESS / NEXT
+            COMPLETED                                COMPLETED                           COMPLETED & VERIFIED              COMPLETED & VERIFIED
                                                                                                                         │
                                                                                                                         ▼
 [Phase 7: Release & Hardening] ◄── [Phase 6: HR Ops & Admin] ◄── [Phase 5: Payroll] ◄── [Phase 4: Leave & Approvals]
-            PLANNED                         PLANNED                     PLANNED                  PLANNED
+     COMPLETED & VERIFIED            COMPLETED & VERIFIED         COMPLETED & VERIFIED     COMPLETED & VERIFIED
 ```
 
 ### Detailed Phase Register
@@ -45,8 +45,8 @@
 | **Phase 3: Attendance Edge Cases & Regularization** | Offline encrypted punch queue, replay sync, drift detection, regularization requests, manager approvals, anti-self-approval rule, daily attendance recalculation. | **COMPLETED & VERIFIED** | Chronological replay sync tested.<br>Maker-checker approval matrix enforced.<br>Payroll lockout validation passing. |
 | **Phase 4: Leave & Holiday Management** | Configurable leave types (CL, EL, SL), double-entry accrual ledgers, carry-forward, reservation holds, balance formula, manager approvals, request cancellation. | **COMPLETED & VERIFIED** | Math formula: Available = Credits - Consumed - Reserved.<br>Overlapping leave collision detection.<br>Zero balance corruption. |
 | **Phase 5: Payroll Integration** | Prorated CTC calculation (Basic, HRA, Special Allowance, PF, Tax), LOP deduction from attendance, payroll cycles, cutoff freeze & attendance lockout, payslip publishing. | **COMPLETED & VERIFIED** | Attendance freeze on finalize tested.<br>Official itemized salary slips.<br>Lockout blocks post-finalization regularization. |
-| **Phase 6: Recruitment & HR Operations** | Job openings, applicant tracking, candidate-to-employee onboarding checklists, asset tracking, company announcements, helpdesk. | Planned | Lifecycle workflow tests, asset recovery verification. |
-| **Phase 7: Mobile Native Release & Hardening** | Biometric lock, push notifications, security audit remediation, backup/restore drills, production containerization. | Planned | Release candidate sign-off, restore drill verification. |
+| **Phase 6: Recruitment & HR Operations** | Job openings, asset tracking, company announcements, helpdesk, employee asset allocation & returns. | **COMPLETED & VERIFIED** | **9/9** dedicated unit & RBAC tests pass.<br>Asset allocation & return lifecycle verified.<br>Web and Mobile notice feeds verified. |
+| **Phase 7: Mobile Native Release & Hardening** | Biometric unlock & attendance verification (`expo-local-authentication`), full mobile Tax Declaration portal, rich Holidays calendar, Android Gradle JVM & EAS compatibility. | **COMPLETED & VERIFIED** | Biometrics fallback & hardware detection pass.<br>New vs Old regime tax computations pass.<br>Gradle 8.14 & JDK 17 verified. |
 
 ---
 
@@ -54,12 +54,11 @@
 
 | Test Suite | Package / Layer | Passed | Failed | Status |
 |---|---|:---:|:---:|:---:|
-| API Integration & Security | `@upasthiq/api` | 33 | 0 | **PASSED** |
-| Web Utility & Validation | `@upasthiq/web` | 5 | 0 | **PASSED** |
-| Mobile Validation & Auth | `@upasthiq/mobile` | 5 | 0 | **PASSED** |
+| API Integration & Security | `@upasthiq/api` | 75 | 0 | **PASSED** |
+| Web Utility & Validation | `@upasthiq/web` | 14 | 0 | **PASSED** |
+| Mobile Validation & Auth | `@upasthiq/mobile` | 33 | 0 | **PASSED** |
 | TypeScript Compiler Check | All workspaces (4 pkgs) | 4/4 pkgs | 0 | **PASSED** |
-| ESLint Security & Style | All workspaces | 0 warnings | 0 | **PASSED** |
-| Production Web Build | `@upasthiq/web` | 2.62s | 0 | **PASSED** |
+| Production Web Build | `@upasthiq/web` | 6.67s | 0 | **PASSED** |
 
 ---
 

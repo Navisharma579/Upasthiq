@@ -17,6 +17,7 @@
     "@react-native-community/datetimepicker": "8.4.4",
     "@upasthiq/contracts": "*",
     "expo": "~54.0.33",
+    "expo-local-authentication": "~16.0.4",
     "expo-location": "~19.0.8",
     "expo-print": "~15.0.8",
     "expo-secure-store": "~15.0.8",

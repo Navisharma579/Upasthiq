@@ -408,6 +408,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'GET /v1/leaves/requests',
         'GET /v1/payroll/payslips',
         'GET /v1/announcements',
+        'GET /v1/assets',
         'GET /v1/tickets', 'POST /v1/tickets', 'GET /v1/tickets/:id', 'POST /v1/tickets/:id/comments',
       ]);
       if (!employeeRoutes.has(route)) throw new ApiError(403, 'FORBIDDEN', 'Your account is limited to Employee Self-Service (ESS).');
@@ -3588,11 +3589,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }).parse(request.query);
     return options.store.read(state => {
       const actor = identity(state, request);
-      if (!MANAGE.includes(actor.membership.role)) throw { statusCode: 403, code: 'FORBIDDEN', message: 'Access denied.' };
       let list = state.assets.filter(a => a.companyId === actor.membership.companyId);
+      if (!MANAGE.includes(actor.membership.role)) {
+        if (!actor.membership.employeeId) return { items: [], total: 0 };
+        list = list.filter(a => a.assignedTo === actor.membership.employeeId);
+      } else {
+        if (query.employeeId) list = list.filter(a => a.assignedTo === query.employeeId);
+      }
       if (query.status) list = list.filter(a => a.status === query.status);
       if (query.category) list = list.filter(a => a.category === query.category);
-      if (query.employeeId) list = list.filter(a => a.assignedTo === query.employeeId);
       if (query.search) { const q = query.search.toLowerCase(); list = list.filter(a => a.name.toLowerCase().includes(q) || (a.serialNumber || '').toLowerCase().includes(q)); }
       list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const items = list.slice((query.page - 1) * query.limit, query.page * query.limit).map(asset => {
@@ -3679,6 +3684,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     targetAudience: z.enum(['all', 'department', 'location']).default('all'),
     targetValue: z.string().trim().max(120).optional(),
     expiresAt: z.string().datetime().optional(),
+    pinned: z.boolean().default(false).optional(),
   });
 
   app.get('/v1/announcements', async request => {
@@ -3718,7 +3724,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!MANAGE.includes(actor.membership.role)) throw { statusCode: 403, code: 'FORBIDDEN', message: 'Only HR and owners can create announcements.' };
       const announcement: Announcement = {
         id: randomUUID(), companyId: actor.membership.companyId,
-        createdBy: actor.user.id, createdByName: actor.user.name, pinned: false,
+        createdBy: actor.user.id, createdByName: actor.user.name,
+        pinned: Boolean(body.pinned),
         ...body, createdAt: now(), updatedAt: now(),
       };
       state.announcements.push(announcement);

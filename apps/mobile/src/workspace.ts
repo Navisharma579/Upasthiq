@@ -19,6 +19,17 @@ const employeeFields: FieldSpec[] = [
   field('address', 'Address', { optional: true, max: 250 }), field('emergencyContactName', 'Emergency contact', { optional: true }), field('emergencyContactPhone', 'Emergency phone', { optional: true, max: 25 }),
 ];
 const announcements = [field('title', 'Title', { max: 200 }), field('body', 'Message', { kind: 'multiline', max: 10000 }), field('priority', 'Priority', { choices: ['low', 'normal', 'high', 'urgent'], default: 'normal' }), field('targetAudience', 'Audience', { choices: ['all', 'department', 'location'], default: 'all' }), field('targetValue', 'Department or office name', { optional: true, max: 120 })];
+const assetFields: FieldSpec[] = [
+  field('name', 'Asset name', { max: 120 }),
+  field('category', 'Category', { choices: ['laptop', 'phone', 'monitor', 'keyboard', 'mouse', 'sim', 'vehicle', 'other'], default: 'laptop' }),
+  field('serialNumber', 'Serial number', { optional: true, max: 80 }),
+  field('brand', 'Brand', { optional: true, max: 80 }),
+  field('model', 'Model', { optional: true, max: 80 }),
+  field('purchaseDate', 'Purchase date (YYYY-MM-DD)', { kind: 'date', optional: true }),
+  field('purchaseValue', 'Purchase value (INR)', { kind: 'number', optional: true }),
+  field('warrantyExpiry', 'Warranty expiry (YYYY-MM-DD)', { kind: 'date', optional: true }),
+  field('notes', 'Notes / Remarks', { kind: 'multiline', optional: true, max: 500 }),
+];
 const taxFields: FieldSpec[] = [
   field('financialYear', 'Financial year (e.g. 2026-2027)'), field('regime', 'Tax regime', { choices: ['new', 'old'], default: 'new' }),
   ...['grossAnnualSalary', 'epfContribution', 'ppf', 'elss', 'lifeInsurance', 'homeLoanPrincipal', 'tuitionFees', 'mediclaimSelf', 'mediclaimParents', 'nps', 'homeLoanInterest', 'monthlyRent', 'educationLoanInterest'].map(key => field(key, key.replace(/([a-z])([A-Z])/g, '$1 $2') + ' (INR)', { kind: 'number', min: 0, max: 1000000000, default: '0' })),
@@ -85,6 +96,12 @@ export const screens: ScreenSpec[] = [
     { label: 'Raise ticket', path: '/tickets', fields: [field('subject', 'Subject', { max: 200 }), field('description', 'Describe your issue', { kind: 'multiline', min: 10, max: 5000 }), field('category', 'Category', { choices: ['payroll', 'leave', 'attendance', 'benefits', 'it_support', 'policy', 'grievance', 'other'] }), field('priority', 'Priority', { choices: ['low', 'normal', 'high'], default: 'normal' })] },
     { label: 'Reply', path: '/tickets/:id/comments', row: true, fields: [field('body', 'Reply', { kind: 'multiline', max: 3000 })] },
     { label: 'Update ticket', path: '/tickets/:id', method: 'PATCH', row: true, roles: admins, fields: [field('status', 'Status', { choices: ['open', 'in_progress', 'resolved', 'closed'] }), field('priority', 'Priority', { choices: ['low', 'normal', 'high'] }), field('resolution', 'Resolution', { kind: 'multiline', optional: true, max: 3000 })] },
+  ] },
+  { id: 'assets', title: 'Company assets', path: '/assets', columns: ['name', 'category', 'brand', 'model', 'serialNumber', 'status', 'assignedTo', 'assignedAt'], actions: [
+    { label: 'Register asset', path: '/assets', roles: admins, fields: assetFields },
+    { label: 'Edit asset', path: '/assets/:id', method: 'PATCH', roles: admins, row: true, fields: assetFields },
+    { label: 'Assign asset', path: '/assets/:id/assign', method: 'POST', roles: admins, row: true, fields: [field('employeeId', 'Assign to employee', { lookup: '/employees' })] },
+    { label: 'Return asset', path: '/assets/:id/return', method: 'POST', roles: admins, row: true, confirm: 'Mark this asset as returned?' },
   ] },
   { id: 'company', title: 'Company settings', path: '/company', collection: 'company', roles: ['owner'], columns: ['name', 'timezone', 'currency'], actions: [{ label: 'Edit company', path: '/company', method: 'PATCH', row: true, roles: ['owner'], fields: [field('name', 'Company name'), field('timezone', 'IANA timezone (e.g. Asia/Kolkata)', { max: 80 })] }] },
   { id: 'audit', title: 'Company activity', path: '/audit-events', roles: ['owner', 'hr', 'auditor'], paged: true, columns: ['actorName', 'action', 'targetLabel', 'createdAt'] },

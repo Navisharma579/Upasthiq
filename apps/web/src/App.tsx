@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Cpu,
   FileText,
   History,
   LayoutDashboard,
@@ -40,6 +41,7 @@ import { Payroll } from './Payroll';
 import { People } from './People';
 import { Admins } from './Admins';
 import { ApprovalsHub } from './ApprovalsHub';
+import { Assets } from './Assets';
 import {
   Avatar,
   Brand,
@@ -66,6 +68,7 @@ export default function App() {
     | 'requests'
     | 'approvals'
     | 'announcements'
+    | 'assets'
     | 'helpdesk'
     | 'people'
     | 'profile'
@@ -412,6 +415,15 @@ export default function App() {
                 <span>Helpdesk & Queries</span>
               </button>
 
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'assets' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('assets'); setSidebarOpen(false); }}
+              >
+                <Cpu size={18} />
+                <span>My Assets</span>
+              </button>
+
               <div className="sidebar-group-title">MY ACCOUNT</div>
 
               <button
@@ -514,6 +526,15 @@ export default function App() {
               >
                 <LifeBuoy size={18} />
                 <span>Helpdesk Tickets</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'assets' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('assets'); setSidebarOpen(false); }}
+              >
+                <Cpu size={18} />
+                <span>Company Assets</span>
               </button>
 
               {(isOwner || canViewActivity) && (
@@ -708,6 +729,10 @@ export default function App() {
 
           {activeTab === 'announcements' && (
             <AnnouncementsView canManage={canManage} />
+          )}
+
+          {activeTab === 'assets' && (
+            <Assets session={session} canManage={canManage} />
           )}
 
           {activeTab === 'helpdesk' && (

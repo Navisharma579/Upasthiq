@@ -16,6 +16,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { AttendanceHistory } from './src/AttendanceHistory';
 import { RegularizationModal } from './src/RegularizationModal';
 import { WorkspaceTools } from './src/WorkspaceTools';
+import { authenticateWithBiometrics, isBiometricPunchRequired } from './src/biometrics';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const logo = require('./assets/logo.png');
@@ -394,6 +395,10 @@ function WorkspaceApp() {
   function punch() {
     setConfirmPunch(false);
     void run(async () => {
+      if (await isBiometricPunchRequired()) {
+        const bio = await authenticateWithBiometrics('Verify your fingerprint or face to confirm punch');
+        if (!bio.success) throw new Error(bio.error || 'Biometric verification required.');
+      }
       let command = pendingPunch;
       if (!command) {
         const next = nextPunch(live);
