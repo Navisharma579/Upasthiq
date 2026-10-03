@@ -5,7 +5,7 @@ import type {
   AuditEvent, Company, Employee, Invitation, Role, OfficeLocation, Shift, AttendancePolicy, PunchEvent, DailyAttendance,
   AttendanceRegularization, LeaveType, LeaveLedgerEntry, LeaveRequest, PayrollPeriod, Payslip, NotificationOutboxRecord,
   WorkSession, BreakSession, JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
-  CompanyHoliday, EmployeeDocument, TaxDeclaration,
+  CompanyHoliday, EmployeeDocument, TaxDeclaration, PushDevice,
 } from '@upasthiq/contracts';
 
 
@@ -50,6 +50,7 @@ export interface State {
   holidays: CompanyHoliday[];
   documents: EmployeeDocument[];
   taxDeclarations?: TaxDeclaration[];
+  pushDevices?: PushDevice[];
 }
 
 export const emptyState = (): State => ({
@@ -85,6 +86,7 @@ export const emptyState = (): State => ({
   ticketComments: [],
   holidays: [],
   documents: [],
+  pushDevices: [],
 });
 
 
@@ -203,6 +205,7 @@ export class Store {
         state.ticketComments = Array.isArray(state.ticketComments) ? state.ticketComments : [];
         state.holidays = Array.isArray(state.holidays) ? state.holidays : [];
         state.documents = Array.isArray(state.documents) ? state.documents : [];
+        state.pushDevices = Array.isArray(state.pushDevices) ? state.pushDevices : [];
 
 
       } catch (error) {

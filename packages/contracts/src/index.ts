@@ -108,6 +108,7 @@ export interface PunchEvent {
   idempotencyKey?: string;
   receiptToken: string;
   isOfflineSync?: boolean;
+  selfieImage?: string;
 }
 
 export interface WorkSession {
@@ -377,6 +378,27 @@ export interface NotificationOutboxRecord {
   payload: Record<string, unknown>;
   status: 'pending' | 'sent' | 'failed';
   attempts: number;
+  createdAt: string;
+}
+
+export interface PushDevice {
+  id: string;
+  userId: string;
+  companyId: string;
+  token: string;
+  platform: 'android' | 'ios' | 'web';
+  updatedAt: string;
+}
+
+export interface InAppNotification {
+  id: string;
+  companyId: string;
+  userId: string;
+  title: string;
+  body: string;
+  type: 'leave' | 'attendance' | 'announcement' | 'payroll' | 'general';
+  read: boolean;
+  data?: Record<string, unknown>;
   createdAt: string;
 }
 

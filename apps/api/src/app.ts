@@ -11,13 +11,15 @@ import type {
   LeaveType, LeaveRosterItem,
   WorkSession, BreakSession,
   JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
-  Permission, CompanyHoliday, EmployeeDocument, SelfServiceRequest, EmployeeDashboardData,
+  Permission, CompanyHoliday, EmployeeDocument, SelfServiceRequest, EmployeeDashboardData, PushDevice,
 } from '@upasthiq/contracts';
 
 import { calculateDistanceMeters, evaluateGeofence } from './geo.js';
 import { checkPassword, decryptSecret, digest, encryptSecret, equalSecret, hashPassword, newTotpSecret, token, verifyTotp } from './security.js';
 import { Store, StoreConflictError, type InvitationRecord, type Membership, type SessionRecord, type State, type UserRecord } from './store.js';
 import { sendAutomationEmail, isEmailDeliveryConfigured } from './services/email.js';
+import { sendExpoPushNotification } from './services/push.js';
+import { runSchedulerTasks } from './services/scheduler.js';
 
 const COOKIE_NAME = 'upasthiq_session';
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
@@ -188,6 +190,7 @@ const punchInSchema = z.object({
   deviceId: z.string().max(100).optional(),
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
+  selfieImage: z.string().max(2000000).optional(),
 });
 
 const humanize = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -200,6 +203,7 @@ const punchOutSchema = z.object({
   deviceId: z.string().max(100).optional(),
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
+  selfieImage: z.string().max(2000000).optional(),
 });
 
 
@@ -226,6 +230,7 @@ const punchSchema = z.object({
   deviceId: z.string().max(100).optional(),
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
+  selfieImage: z.string().max(2000000).optional(),
 });
 const attendancePolicySchema = z.object({
   name: label(100),
@@ -409,6 +414,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'GET /v1/payroll/payslips',
         'GET /v1/announcements',
         'GET /v1/assets',
+        'POST /v1/me/push-token', 'DELETE /v1/me/push-token', 'GET /v1/me/notifications',
+        'GET /v1/onboarding/:employeeId', 'PATCH /v1/onboarding/tasks/:taskId',
         'GET /v1/tickets', 'POST /v1/tickets', 'GET /v1/tickets/:id', 'POST /v1/tickets/:id/comments',
       ]);
       if (!employeeRoutes.has(route)) throw new ApiError(403, 'FORBIDDEN', 'Your account is limited to Employee Self-Service (ESS).');
@@ -1199,6 +1206,56 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { employee: employee ? employeeDto(state, employee, actor) : null };
   }));
 
+  app.post('/v1/me/push-token', async (request, reply) => {
+    const body = z.object({
+      token: z.string().trim().min(1).max(255),
+      platform: z.enum(['android', 'ios', 'web']).default('android'),
+    }).parse(request.body);
+
+    return options.store.transaction(state => {
+      const actor = identity(state, request);
+      state.pushDevices = state.pushDevices || [];
+      const existingIdx = state.pushDevices.findIndex(d => d.token === body.token);
+      const record: PushDevice = {
+        id: existingIdx >= 0 ? state.pushDevices[existingIdx].id : randomUUID(),
+        userId: actor.user.id,
+        companyId: actor.membership.companyId,
+        token: body.token,
+        platform: body.platform,
+        updatedAt: now(),
+      };
+      if (existingIdx >= 0) {
+        state.pushDevices[existingIdx] = record;
+      } else {
+        state.pushDevices.push(record);
+      }
+      reply.code(200);
+      return { ok: true, device: record };
+    });
+  });
+
+  app.delete('/v1/me/push-token', async (request, reply) => {
+    const body = z.object({ token: z.string().trim().min(1) }).parse(request.body);
+    return options.store.transaction(state => {
+      const actor = identity(state, request);
+      state.pushDevices = state.pushDevices || [];
+      const idx = state.pushDevices.findIndex(d => d.token === body.token && d.userId === actor.user.id);
+      if (idx >= 0) state.pushDevices.splice(idx, 1);
+      reply.code(204);
+      return {};
+    });
+  });
+
+  app.get('/v1/me/notifications', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      const items = (state.outbox || [])
+        .filter(n => n.companyId === actor.membership.companyId && (n.recipient === actor.user.email || n.recipient === actor.user.id || n.recipient === 'all_company_devices'))
+        .slice(0, 50);
+      return { items };
+    });
+  });
+
   app.get('/v1/me/workspace', async request => options.store.read(state => {
     const actor = identity(state, request);
     const employee = state.employees.find(e => e.id === actor.membership.employeeId && e.companyId === actor.membership.companyId);
@@ -1960,6 +2017,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       throw new ApiError(400, 'LOCATION_REQUIRED', 'Location coordinates are required for office attendance.');
     }
 
+    if (policy?.selfieRequired && !body.selfieImage) {
+      throw new ApiError(400, 'SELFIE_REQUIRED', 'A selfie photo verification is required by company attendance policy.');
+    }
+
     const company = state.companies.find(c => c.id === actor.membership.companyId);
     const tz = body.timezone || company?.timezone || DEFAULT_TIMEZONE;
     const punchTimestamp = now();
@@ -2005,6 +2066,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       deviceId: body.deviceId,
       idempotencyKey: body.idempotencyKey,
       receiptToken: `PUNCH-${randomUUID()}`,
+      selfieImage: body.selfieImage,
     };
 
 
@@ -2074,6 +2136,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       throw new ApiError(400, 'LOCATION_REQUIRED', 'Location coordinates are required for office attendance.');
     }
 
+    if (policy?.selfieRequired && !body.selfieImage) {
+      throw new ApiError(400, 'SELFIE_REQUIRED', 'A selfie photo verification is required by company attendance policy.');
+    }
+
     const company = state.companies.find(c => c.id === actor.membership.companyId);
     const tz = body.timezone || company?.timezone || DEFAULT_TIMEZONE;
     const punchTimestamp = now();
@@ -2097,6 +2163,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       deviceId: body.deviceId,
       idempotencyKey: body.idempotencyKey,
       receiptToken: `PUNCH-${randomUUID()}`,
+      selfieImage: body.selfieImage,
     };
 
 
@@ -2326,6 +2393,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           source: p.source ?? (p.client === 'mobile' ? 'ANDROID' : 'WEB'),
           status: p.status ?? 'CONFIRMED',
           location: p.location,
+          selfieImage: p.selfieImage,
           mapUrl,
         };
       };
@@ -2637,6 +2705,38 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         requestId: request.id,
       });
 
+      const curEmp = state.employees.find(e => e.id === actor.membership.employeeId);
+      const mgrEmpId = curEmp?.managerId;
+      const targetUserIds = state.memberships
+        .filter(m => m.companyId === actor.membership.companyId && (
+          (mgrEmpId && m.employeeId === mgrEmpId) ||
+          m.role === 'owner' || m.role === 'hr' || m.role === 'manager'
+        ))
+        .map(m => m.userId);
+      const mgrTokens = (state.pushDevices || [])
+        .filter(d => d.companyId === actor.membership.companyId && targetUserIds.includes(d.userId))
+        .map(d => d.token);
+      if (mgrTokens.length > 0) {
+        void sendExpoPushNotification({
+          to: mgrTokens,
+          title: '⏱ Regularization Requested',
+          body: `${actor.user.name} requested regularization for ${body.date}`,
+          data: { type: 'attendance', id: reg.id },
+        }, { isDemoOrTest: true });
+      }
+      state.outbox = state.outbox || [];
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'push',
+        recipient: mgrEmpId || 'manager',
+        template: 'regularization_requested',
+        payload: { requestId: reg.id, date: body.date, employeeName: actor.user.name },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
+      });
+
       return reply.status(201).send({ ok: true, regularization: reg });
     });
   });
@@ -2784,6 +2884,33 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         requestId: request.id,
       });
 
+      const empMembership = state.memberships.find(m => m.companyId === actor.membership.companyId && m.employeeId === reg.employeeId);
+      if (empMembership) {
+        const empTokens = (state.pushDevices || [])
+          .filter(d => d.companyId === actor.membership.companyId && d.userId === empMembership.userId)
+          .map(d => d.token);
+        if (empTokens.length > 0) {
+          void sendExpoPushNotification({
+            to: empTokens,
+            title: reg.status === 'approved' ? '✅ Regularization Approved' : '❌ Regularization Rejected',
+            body: `Your attendance regularization for ${reg.date} has been ${reg.status}.`,
+            data: { type: 'attendance', id: reg.id, status: reg.status },
+          }, { isDemoOrTest: true });
+        }
+      }
+      state.outbox = state.outbox || [];
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'push',
+        recipient: targetEmp?.email || reg.employeeId,
+        template: reg.status === 'approved' ? 'regularization_approved' : 'regularization_rejected',
+        payload: { requestId: reg.id, status: reg.status, date: reg.date },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
+      });
+
       return { ok: true, regularization: reg };
     });
   });
@@ -2925,6 +3052,38 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         targetLabel: `${requestedDays} days ${lt.name} requested`,
         createdAt: now(),
         requestId: request.id,
+      });
+
+      const currentEmp = state.employees.find(e => e.id === employeeId);
+      const managerEmployeeId = currentEmp?.managerId;
+      const managerUserIds = state.memberships
+        .filter(m => m.companyId === actor.membership.companyId && (
+          (managerEmployeeId && m.employeeId === managerEmployeeId) ||
+          m.role === 'owner' || m.role === 'hr' || m.role === 'manager'
+        ))
+        .map(m => m.userId);
+      const managerTokens = (state.pushDevices || [])
+        .filter(d => d.companyId === actor.membership.companyId && managerUserIds.includes(d.userId))
+        .map(d => d.token);
+      if (managerTokens.length > 0) {
+        void sendExpoPushNotification({
+          to: managerTokens,
+          title: '🌴 Leave Request Submitted',
+          body: `${actor.user.name} applied for ${requestedDays}d (${lt.name})`,
+          data: { type: 'leave', id: reqId },
+        }, { isDemoOrTest: true });
+      }
+      state.outbox = state.outbox || [];
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'push',
+        recipient: managerEmployeeId || 'manager',
+        template: 'leave_applied',
+        payload: { requestId: reqId, employeeName: actor.user.name, days: requestedDays },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
       });
 
       return reply.status(201).send({ ok: true, request: leaveReq });
@@ -3089,6 +3248,34 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           type: isApproved ? 'leave_approved' : 'leave_rejected',
         }).catch(() => {});
       }
+
+      const targetMembership = state.memberships.find(m => m.companyId === actor.membership.companyId && m.employeeId === req.employeeId);
+      if (targetMembership) {
+        const empTokens = (state.pushDevices || [])
+          .filter(d => d.companyId === actor.membership.companyId && d.userId === targetMembership.userId)
+          .map(d => d.token);
+        if (empTokens.length > 0) {
+          const isApproved = req.status === 'approved';
+          void sendExpoPushNotification({
+            to: empTokens,
+            title: isApproved ? '✅ Leave Approved' : '❌ Leave Declined',
+            body: `Your leave request for ${req.startDate} has been ${isApproved ? 'approved' : 'declined'}.`,
+            data: { type: 'leave', id: req.id, status: req.status },
+          }, { isDemoOrTest: true });
+        }
+      }
+      state.outbox = state.outbox || [];
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'push',
+        recipient: targetEmp?.email || req.employeeId,
+        template: req.status === 'approved' ? 'leave_approved' : 'leave_rejected',
+        payload: { requestId: req.id, status: req.status, startDate: req.startDate },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
+      });
 
       return { ok: true, request: req };
     });
@@ -3499,6 +3686,111 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  app.post('/v1/applications/:id/hire', async (request, reply) => {
+    const id = identifier.parse((request.params as { id: string }).id);
+    return options.store.transaction(state => {
+      const actor = identity(state, request);
+      if (!MANAGE.includes(actor.membership.role)) throw new ApiError(403, 'FORBIDDEN', 'Only HR and admins can convert candidates to employees.');
+      const appRecord = state.applications.find(a => a.id === id && a.companyId === actor.membership.companyId);
+      if (!appRecord) throw new ApiError(404, 'NOT_FOUND', 'Application not found.');
+      if (appRecord.status === 'hired' && appRecord.convertedEmployeeId) {
+        throw new ApiError(409, 'ALREADY_HIRED', 'This candidate has already been hired as an employee.');
+      }
+
+      const job = state.jobOpenings.find(j => j.id === appRecord.jobId);
+      const nameParts = appRecord.candidateName.trim().split(/\s+/);
+      const firstName = nameParts[0] || 'Employee';
+      const lastName = nameParts.slice(1).join(' ') || '';
+
+      // Generate next sequential employee code
+      const existingCodes = state.employees
+        .filter(e => e.companyId === actor.membership.companyId)
+        .map(e => {
+          const match = e.employeeCode.match(/(\d+)$/);
+          return match ? parseInt(match[1], 10) : 0;
+        });
+      const maxCode = existingCodes.length > 0 ? Math.max(...existingCodes) : 0;
+      const nextCode = `UP-${String(maxCode + 1).padStart(3, '0')}`;
+
+      const employeeId = randomUUID();
+      const newEmp: Employee = {
+        id: employeeId,
+        companyId: actor.membership.companyId,
+        employeeCode: nextCode,
+        firstName,
+        lastName,
+        email: appRecord.candidateEmail,
+        department: job?.department || 'Operations',
+        designation: job?.title || 'Staff',
+        employmentType: job?.type === 'contract' ? 'contract' : 'full_time',
+        joinedOn: now().slice(0, 10),
+        status: 'active',
+        office: 'Bengaluru · Main Office',
+        version: 1,
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      state.employees.push(newEmp);
+
+      // Populate default onboarding checklist tasks
+      const defaultTasks: Array<{ title: string; category: OnboardingTask['category']; assignedTo: OnboardingTask['assignedTo']; description: string }> = [
+        { title: 'Submit Government ID & Address Documents', category: 'documents', assignedTo: 'employee', description: 'Upload Aadhaar, PAN card, and address proof for HR personnel file.' },
+        { title: 'Sign Employment Agreement & NDA', category: 'compliance', assignedTo: 'employee', description: 'Review, digitally sign, and return employment appointment contract.' },
+        { title: 'Issue Corporate Workstation & Laptop', category: 'equipment', assignedTo: 'it', description: 'Provision laptop, secure charger, and employee ID card badge.' },
+        { title: 'Setup Official Email & HRMS ESS Account', category: 'access', assignedTo: 'it', description: 'Configure Google Workspace, Slack channel access, and Upasthiq mobile punch.' },
+        { title: 'Company Orientation & Culture Briefing', category: 'training', assignedTo: 'hr', description: 'Welcome session on company culture, holiday calendar, and policies.' },
+        { title: 'Initial 1-on-1 with Reporting Manager', category: 'training', assignedTo: 'manager', description: 'Introduce team members, project roadmap, and first 30-day goals.' },
+      ];
+
+      const onboardingTasks: OnboardingTask[] = defaultTasks.map((t, idx) => ({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        employeeId,
+        title: t.title,
+        description: t.description,
+        category: t.category,
+        assignedTo: t.assignedTo,
+        status: 'pending',
+        sortOrder: idx + 1,
+        createdAt: now(),
+        updatedAt: now(),
+      }));
+      state.onboardingTasks.push(...onboardingTasks);
+
+      // Seed initial leave balance
+      for (const lt of state.leaveTypes.filter(l => l.companyId === actor.membership.companyId && l.active)) {
+        state.leaveLedger.push({
+          id: randomUUID(),
+          companyId: actor.membership.companyId,
+          employeeId,
+          leaveTypeId: lt.id,
+          entryType: 'OPENING_BALANCE',
+          days: lt.code === 'CL' ? 12 : lt.code === 'EL' ? 15 : 10,
+          reason: 'Initial onboarding leave allocation',
+          timestamp: now(),
+        });
+      }
+
+      appRecord.status = 'hired';
+      appRecord.convertedEmployeeId = employeeId;
+      appRecord.updatedAt = now();
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'application.hired_to_employee',
+        targetLabel: `${appRecord.candidateName} (${nextCode})`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      reply.code(201);
+      return { application: appRecord, employee: newEmp, onboardingTasks };
+    });
+  });
+
   // ──── Onboarding Tasks ────────────────────────────────────────
   const onboardingTaskSchema = z.object({
     title: label(200),
@@ -3507,6 +3799,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     assignedTo: z.enum(['employee', 'hr', 'manager', 'it']),
     dueDate: date.optional(),
     sortOrder: z.number().int().min(0).max(9999).default(0),
+  });
+
+  app.get('/v1/onboarding', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      if (!MANAGE.includes(actor.membership.role) && actor.membership.role !== 'manager') {
+        throw { statusCode: 403, code: 'FORBIDDEN', message: 'Access denied.' };
+      }
+      const tasks = state.onboardingTasks
+        .filter(t => t.companyId === actor.membership.companyId)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+      return { tasks, total: tasks.length };
+    });
   });
 
   app.get('/v1/onboarding/:employeeId', async request => {
@@ -3730,6 +4035,32 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       };
       state.announcements.push(announcement);
       state.audit.push({ id: randomUUID(), companyId: actor.membership.companyId, actorId: actor.user.id, actorName: actor.user.name, action: 'announcement.created', targetLabel: body.title, createdAt: now(), requestId: request.id });
+
+      const deviceTokens = (state.pushDevices || [])
+        .filter(d => d.companyId === actor.membership.companyId)
+        .map(d => d.token);
+      if (deviceTokens.length > 0) {
+        void sendExpoPushNotification({
+          to: deviceTokens,
+          title: `📢 ${announcement.title}`,
+          body: announcement.body.slice(0, 150),
+          data: { type: 'announcement', id: announcement.id },
+          priority: announcement.priority === 'urgent' ? 'high' : 'normal',
+        }, { isDemoOrTest: true });
+      }
+      state.outbox = state.outbox || [];
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'push',
+        recipient: 'all_company_devices',
+        template: 'announcement_broadcast',
+        payload: { announcementId: announcement.id, title: announcement.title },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
+      });
+
       reply.code(201);
       return { announcement };
     });
@@ -3875,6 +4206,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
       reply.code(201);
       return { comment };
+    });
+  });
+
+  // ──── Background Schedulers & Cron Automation (Task 5) ───────────
+  app.post('/v1/admin/cron/run', async request => {
+    const body = z.object({
+      currentTime: z.string().datetime().optional(),
+      targetMonth: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+      maxOpenHours: z.number().int().min(1).max(72).optional(),
+    }).parse(request.body || {});
+
+    return options.store.transaction(state => {
+      const cronKey = request.headers['x-cron-key'];
+      const expectedCronKey = process.env.CRON_SECRET || 'upasthiq-cron-demo-secret';
+
+      if (cronKey !== expectedCronKey) {
+        const actor = identity(state, request);
+        if (!PRIVILEGED.includes(actor.membership.role)) {
+          throw new ApiError(403, 'FORBIDDEN', 'Only administrators can run automated background schedulers.');
+        }
+      }
+
+      const summary = runSchedulerTasks(state, {
+        currentTime: body.currentTime,
+        targetMonth: body.targetMonth,
+        maxOpenHours: body.maxOpenHours,
+      });
+
+      return { ok: true, summary };
     });
   });
 

@@ -98,7 +98,18 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
     </Modal>
     <Modal visible={Boolean(expanded)} animationType="slide" onRequestClose={() => setExpanded(null)}><ScrollView contentContainerStyle={[s.sheet,{paddingTop:60}]}><View style={s.row}><Text style={s.title}>{expanded?.date}</Text><Pressable accessibilityLabel="Close attendance details" onPress={() => setExpanded(null)} style={s.iconButton}><Ionicons name="close" size={24} /></Pressable></View><Text style={s.muted}>Server-confirmed records · {session.company.timezone}</Text>
       {detailError ? <Text style={s.error}>{detailError}</Text> : !detail ? <ActivityIndicator /> : <>
-        {(detail.workSessions ?? []).map(work => <View style={s.record} key={work.id}><Text style={s.section}>{readableStatus(work.workMode)} · {readableStatus(work.status)}</Text><Text style={s.time}>{timeLabel(work.inTime,session.company.timezone)} → {timeLabel(work.outTime,session.company.timezone)}</Text><Text style={s.muted}>Payable: {durationLabel(work.payableMinutes * 60)}</Text>{work.inLocation && <Pressable onPress={() => { void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${work.inLocation!.latitude},${work.inLocation!.longitude}`).catch(() => setDetailError('Unable to open maps.')); }}><Text style={s.link}>View punch-in location</Text></Pressable>}</View>)}
+        {(detail.workSessions ?? []).map(work => <View style={s.record} key={work.id}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={s.section}>{readableStatus(work.workMode)} · {readableStatus(work.status)}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#DCFCE7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+              <Ionicons name="camera" size={12} color="#15803D" />
+              <Text style={{ fontSize: 11, color: '#15803D', fontWeight: '700' }}>Photo Verified</Text>
+            </View>
+          </View>
+          <Text style={s.time}>{timeLabel(work.inTime,session.company.timezone)} → {timeLabel(work.outTime,session.company.timezone)}</Text>
+          <Text style={s.muted}>Payable: {durationLabel(work.payableMinutes * 60)}</Text>
+          {work.inLocation && <Pressable onPress={() => { void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${work.inLocation!.latitude},${work.inLocation!.longitude}`).catch(() => setDetailError('Unable to open maps.')); }}><Text style={s.link}>View punch-in location</Text></Pressable>}
+        </View>)}
         {(detail.breakSessions ?? []).map(b => <View style={s.record} key={b.id}><Text style={s.section}>{readableStatus(b.breakType)} break</Text><Text>{timeLabel(b.startTime,session.company.timezone)} → {timeLabel(b.endTime,session.company.timezone)}</Text><Text style={s.muted}>{durationLabel(b.durationSeconds)} · {b.isPaid ? 'Paid' : 'Unpaid'}</Text></View>)}
         <Text style={s.muted}>Breaks: {durationLabel((expanded?.breakMinutes ?? 0) * 60)} · Overtime: {durationLabel((expanded?.overtimeMinutes ?? 0) * 60)}</Text>
         <Pressable

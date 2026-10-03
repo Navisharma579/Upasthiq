@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   Bell,
+  Briefcase,
   Calendar,
   CalendarCheck,
   Check,
@@ -42,6 +43,7 @@ import { People } from './People';
 import { Admins } from './Admins';
 import { ApprovalsHub } from './ApprovalsHub';
 import { Assets } from './Assets';
+import { Recruitment } from './Recruitment';
 import {
   Avatar,
   Brand,
@@ -69,6 +71,7 @@ export default function App() {
     | 'approvals'
     | 'announcements'
     | 'assets'
+    | 'recruitment'
     | 'helpdesk'
     | 'people'
     | 'profile'
@@ -537,6 +540,15 @@ export default function App() {
                 <span>Company Assets</span>
               </button>
 
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'recruitment' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('recruitment'); setSidebarOpen(false); }}
+              >
+                <Briefcase size={18} />
+                <span>Recruitment & ATS</span>
+              </button>
+
               {(isOwner || canViewActivity) && (
                 <div className="sidebar-group-title">GOVERNANCE & SYSTEM</div>
               )}
@@ -733,6 +745,10 @@ export default function App() {
 
           {activeTab === 'assets' && (
             <Assets session={session} canManage={canManage} />
+          )}
+
+          {activeTab === 'recruitment' && (
+            <Recruitment session={session} canManage={canManage} />
           )}
 
           {activeTab === 'helpdesk' && (

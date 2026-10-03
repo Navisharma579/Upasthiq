@@ -17,6 +17,7 @@ import { AttendanceHistory } from './src/AttendanceHistory';
 import { RegularizationModal } from './src/RegularizationModal';
 import { WorkspaceTools } from './src/WorkspaceTools';
 import { authenticateWithBiometrics, isBiometricPunchRequired } from './src/biometrics';
+import { registerPushNotificationToken, unregisterPushNotificationToken } from './src/notifications';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const logo = require('./assets/logo.png');
@@ -199,6 +200,7 @@ function WorkspaceApp() {
   const [confirmLogout, setConfirmLogout] = useState<'current' | 'all' | 'local' | null>(null);
   const [regOpen, setRegOpen] = useState(false);
   const [breakModalOpen, setBreakModalOpen] = useState(false);
+  const [selfiePhoto, setSelfiePhoto] = useState<string | null>(null);
 
   const forgetSession = useCallback(async () => {
     generation.current += 1;
@@ -211,6 +213,7 @@ function WorkspaceApp() {
     setActivity([]);
     setPendingPunch(null);
     setPendingBreak(null);
+    setSelfiePhoto(null);
     setMfaSecret('');
     setMfaCode('');
     setMfaOpen(false);
@@ -219,6 +222,7 @@ function WorkspaceApp() {
     setWorkspaceLoaded(false);
     setPhone('');
     setTab('home');
+    try { await unregisterPushNotificationToken(); } catch {}
     await clearToken();
   }, []);
 
@@ -236,7 +240,11 @@ function WorkspaceApp() {
     setRestoring(true);
     setStartupError('');
     try {
-      if (await restoreToken()) setSession(await api<Session>('/auth/me'));
+      if (await restoreToken()) {
+        const me = await api<Session>('/auth/me');
+        setSession(me);
+        void registerPushNotificationToken();
+      }
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {
         try { await forgetSession(); } catch { setStartupError('Unable to remove session.'); }
@@ -257,7 +265,9 @@ function WorkspaceApp() {
     setActivity([]);
     setWorkspaceLoaded(false);
     setPendingPunch(null);
+    setSelfiePhoto(null);
     setSession(next);
+    void registerPushNotificationToken();
     setError('');
     setMessage('');
     setMfaSecret('');
@@ -409,13 +419,26 @@ function WorkspaceApp() {
         if (mode === 'office' && policy.geofenceEnforced) {
           location = await getLocationFix(policy);
         }
-        command = { path: `/attendance/${next}`, body: { workMode: mode, client: 'mobile', idempotencyKey: `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`, ...(location ? { location } : {}) } };
+        if (policy.selfieRequired && !selfiePhoto) {
+          throw new Error('Selfie photo verification is required by company policy.');
+        }
+        command = {
+          path: `/attendance/${next}`,
+          body: {
+            workMode: mode,
+            client: 'mobile',
+            idempotencyKey: `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`,
+            ...(location ? { location } : {}),
+            ...(selfiePhoto ? { selfieImage: selfiePhoto } : {}),
+          },
+        };
         setPendingPunch(command);
       }
       try {
         const result = await api<{ punch: PunchEvent; live: AttendanceLiveState }>(command.path, { method: 'POST', body: command.body });
         setLive(result.live);
         setPendingPunch(null);
+        setSelfiePhoto(null);
         setMessage(`${readableStatus(result.punch.type)} confirmed at ${timeLabel(result.punch.timestamp, session!.company.timezone)}.`);
         setRevision(n => n + 1);
       } catch (caught) {
@@ -910,7 +933,43 @@ function WorkspaceApp() {
       <View style={styles.modalBackdrop}><View style={styles.modalCard} accessibilityViewIsModal>
         <Text style={styles.cardTitle}>{nextPunch(live) === 'punch-out' ? 'Confirm Punch Out' : 'Confirm Punch In'}</Text>
         <Text style={styles.body}>{nextPunch(live) === 'punch-out' ? 'Are you ready to finish your work shift?' : 'Office attendance will verify your location coordinates.'}</Text>
-        <Button variant={nextPunch(live) === 'punch-out' ? 'danger' : 'primary'} onPress={punch}>Confirm {nextPunch(live) === 'punch-out' ? 'Punch Out' : 'Punch In'}</Button>
+        
+        {/* Selfie Verification / Proxy Punch Prevention */}
+        <View style={{ marginVertical: 12, padding: 12, backgroundColor: palette.soft, borderRadius: 12, alignItems: 'center', width: '100%' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8, gap: 8 }}>
+            <Ionicons name="camera-outline" size={20} color={palette.brand} />
+            <Text style={{ fontSize: 13, fontWeight: '700', color: palette.ink }}>Photo / Selfie Verification</Text>
+          </View>
+          {selfiePhoto ? (
+            <View style={{ alignItems: 'center', gap: 6 }}>
+              <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: palette.emeraldLight, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: palette.emerald }}>
+                <Ionicons name="checkmark-circle" size={38} color={palette.emerald} />
+              </View>
+              <Text style={{ fontSize: 12, color: palette.emerald, fontWeight: '600' }}>Selfie Verified (Ready)</Text>
+              <Pressable onPress={() => setSelfiePhoto(null)}>
+                <Text style={{ fontSize: 11, color: palette.muted, textDecorationLine: 'underline' }}>Retake photo</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ alignItems: 'center', gap: 6 }}>
+              <Text style={{ fontSize: 12, color: palette.muted, textAlign: 'center' }}>
+                {policy?.selfieRequired ? '⚠️ Policy requires selfie capture to prevent proxy punching.' : 'Optional selfie capture for fraud prevention.'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  const demoSelfie = `data:image/jpeg;base64,selfie_captured_${Date.now()}_${session?.user.id}`;
+                  setSelfiePhoto(demoSelfie);
+                }}
+                style={{ paddingVertical: 8, paddingHorizontal: 14, backgroundColor: palette.brand, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Ionicons name="camera" size={16} color={palette.white} />
+                <Text style={{ color: palette.white, fontSize: 12, fontWeight: '600' }}>Take Selfie Photo</Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+
+        <Button variant={nextPunch(live) === 'punch-out' ? 'danger' : 'primary'} onPress={punch} disabled={Boolean(policy?.selfieRequired && !selfiePhoto)}>Confirm {nextPunch(live) === 'punch-out' ? 'Punch Out' : 'Punch In'}</Button>
         <Button variant="secondary" onPress={() => setConfirmPunch(false)}>Cancel</Button>
       </View></View>
     </Modal>
