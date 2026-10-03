@@ -768,7 +768,7 @@ export default function App() {
           )}
 
           {activeTab === 'helpdesk' && (
-            <HelpdeskView />
+            <HelpdeskView canManage={canManage} />
           )}
 
           {activeTab === 'people' && (

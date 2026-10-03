@@ -712,7 +712,7 @@ export function AnnouncementsView({ canManage }: { canManage?: boolean }) {
 
 // ─── 6. Helpdesk View ────────────────────────────────────────────────────────
 
-export function HelpdeskView() {
+export function HelpdeskView({ canManage }: { canManage?: boolean }) {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -726,11 +726,11 @@ export function HelpdeskView() {
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    api<{ items: Ticket[]; total: number }>('/tickets?mine=true')
+    api<{ items: Ticket[]; total: number }>(canManage ? '/tickets' : '/tickets?mine=true')
       .then(res => setTickets(res.items))
       .catch(e => setError(messageOf(e)))
       .finally(() => setLoading(false));
-  }, [revision]);
+  }, [revision, canManage]);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -768,13 +768,15 @@ export function HelpdeskView() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <SectionTitle
-          eyebrow="SUPPORT & GRIEVANCES"
-          title="HR & IT Helpdesk"
-          description="Submit tickets for payroll questions, IT issues, policy inquiries, and general support."
+          eyebrow={canManage ? "HELPDESK ADMINISTRATION" : "SUPPORT & GRIEVANCES"}
+          title={canManage ? "All Company Tickets" : "HR & IT Helpdesk"}
+          description={canManage ? "Manage and resolve employee tickets and grievances." : "Submit tickets for payroll questions, IT issues, policy inquiries, and general support."}
         />
-        <button className="button button-primary" onClick={() => setCreateOpen(true)}>
-          <Plus size={17} /> Raise Ticket
-        </button>
+        {!canManage && (
+          <button className="button button-primary" onClick={() => setCreateOpen(true)}>
+            <Plus size={17} /> Raise Ticket
+          </button>
+        )}
       </div>
 
       {successNotice && (
@@ -796,11 +798,13 @@ export function HelpdeskView() {
               <thead>
                 <tr>
                   <th>Ticket Subject</th>
+                  {canManage && <th>Raised By</th>}
                   <th>Category</th>
                   <th>Priority</th>
                   <th>Status</th>
                   <th>Submitted Date</th>
                   <th>Resolution / Notes</th>
+                  {canManage && <th>Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -812,6 +816,7 @@ export function HelpdeskView() {
                         <strong>{t.subject}</strong>
                       </div>
                     </td>
+                    {canManage && <td>{t.raisedByName || 'Unknown'}</td>}
                     <td>
                       <span className="badge badge-inactive">{humanize(t.category)}</span>
                     </td>
@@ -829,6 +834,20 @@ export function HelpdeskView() {
                     <td style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
                       {t.resolution || t.description.slice(0, 60) + (t.description.length > 60 ? '…' : '')}
                     </td>
+                    {canManage && (
+                      <td>
+                        {t.status !== 'resolved' && t.status !== 'closed' ? (
+                           <button className="button button-secondary" style={{ height: '28px', fontSize: '12px', padding: '0 8px' }} onClick={() => {
+                             const res = window.prompt('Enter resolution note:');
+                             if (res) {
+                               api(`/tickets/${t.id}/resolve`, { method: 'POST', body: { resolution: res } })
+                                 .then(() => setRevision(r => r+1))
+                                 .catch(e => alert(messageOf(e)));
+                             }
+                           }}>Resolve</button>
+                        ) : <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Resolved</span>}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
