@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Building2,
   CheckCircle2,
+  Download,
   FileSpreadsheet,
   FileText,
   Lock,
@@ -108,6 +109,31 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
       setError(messageOf(err));
     } finally {
       setFinalizing(false);
+    }
+  }
+
+  async function handleExportBankPayout(periodId: string, month: number, year: number) {
+    try {
+      const response = await fetch(`/v1/payroll/periods/${periodId}/bank-export?format=csv`, {
+        headers: {
+          'x-csrf-token': session.csrfToken,
+        },
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to export bank payout: ${response.statusText}`);
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Salary_Payout_${year}_${String(month).padStart(2, '0')}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err) {
+      setError(messageOf(err));
     }
   }
 
@@ -540,7 +566,7 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
                         </span>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: '6px' }}>
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                           {period.status !== 'finalized' && period.status !== 'published' ? (
                             <>
                               <button
@@ -564,9 +590,18 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
                             </>
                           ) : (
                             <span style={{ fontSize: '12px', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <Lock size={13} /> Finalized & Published
+                              <Lock size={13} /> Finalized
                             </span>
                           )}
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            style={{ padding: '4px 8px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                            onClick={() => handleExportBankPayout(period.id, period.month, period.year)}
+                            title="Export NEFT / RTGS Bank Salary Transfer CSV File"
+                          >
+                            <Download size={13} /> NEFT Export
+                          </button>
                         </div>
                       </td>
                     </tr>

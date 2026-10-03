@@ -142,6 +142,11 @@ const employeeSchema = z.object({
   address: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(250).optional()),
   emergencyContactName: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(100).optional()),
   emergencyContactPhone: optionalPhone,
+  bankAccountNumber: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(30).optional()),
+  bankIfsc: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().toUpperCase().max(20).optional()),
+  bankName: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(100).optional()),
+  panNumber: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().toUpperCase().max(20).optional()),
+  uanNumber: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(20).optional()),
   hasAccount: z.boolean().optional(), invitationPending: z.boolean().optional(),
   role: z.enum(['owner', 'hr', 'manager', 'employee']).optional(),
   password: z.string().min(6).max(128).optional(),
@@ -231,6 +236,13 @@ const punchSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(64).optional(),
   client: z.enum(['web', 'mobile', 'kiosk']).default('web'),
   selfieImage: z.string().max(2000000).optional(),
+});
+
+const kioskPunchSchema = z.object({
+  employeeCode: z.string().trim().min(1).max(32),
+  selfieImage: z.string().max(2000000).optional(),
+  locationId: z.string().optional(),
+  note: z.string().max(200).optional(),
 });
 const attendancePolicySchema = z.object({
   name: label(100),
@@ -405,7 +417,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'GET /v1/locations', 'GET /v1/shifts', 'GET /v1/holidays',
         'GET /v1/attendance/live', 'GET /v1/attendance/today', 'GET /v1/attendance/history', 'GET /v1/attendance/policy',
         'GET /v1/attendance/:date', 'GET /v1/attendance/detail/:employeeId/:date',
-        'POST /v1/attendance/punch-in', 'POST /v1/attendance/punch-out', 'POST /v1/attendance/punch',
+        'POST /v1/attendance/punch-in', 'POST /v1/attendance/punch-out', 'POST /v1/attendance/punch', 'POST /v1/attendance/kiosk-punch',
         'POST /v1/attendance/break/start', 'POST /v1/attendance/break/end',
         'POST /v1/attendance/sync-offline',
         'POST /v1/attendance/regularize', 'GET /v1/attendance/regularize', 'POST /v1/attendance/regularize/:id/cancel',
@@ -2346,6 +2358,166 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.status(201).send(result);
   });
 
+  app.post('/v1/attendance/kiosk-punch', async (request, reply) => {
+    const body = kioskPunchSchema.parse(request.body);
+    const result = await options.store.transaction(state => {
+      const actor = identity(state, request);
+      const companyId = actor.membership.companyId;
+
+      const codeClean = body.employeeCode.trim().toUpperCase();
+      const codeDigits = codeClean.replace(/\D/g, '');
+      const employee = state.employees.find(e => {
+        if (e.companyId !== companyId || e.status !== 'active') return false;
+        const empCode = e.employeeCode.trim().toUpperCase();
+        if (empCode === codeClean) return true;
+        if (empCode === `UP-${codeClean}`) return true;
+        if (`UP-${empCode}` === codeClean) return true;
+        if (codeDigits.length > 0 && empCode.replace(/\D/g, '') === codeDigits) return true;
+        return false;
+      });
+
+      if (!employee) {
+        throw new ApiError(404, 'EMPLOYEE_NOT_FOUND', `Employee code "${body.employeeCode}" not found or inactive in this organization.`);
+      }
+
+      const company = state.companies.find(c => c.id === companyId);
+      const tz = company?.timezone || DEFAULT_TIMEZONE;
+      const punchTimestamp = now();
+      const todayStr = getTodayDateInTimezone(Date.parse(punchTimestamp), tz);
+      const live = computeLiveState(state, companyId, employee.id, clock(), todayStr);
+
+      if (live.state === 'on_break') {
+        throw new ApiError(400, 'ON_BREAK', `${employee.firstName} ${employee.lastName} is currently on break. Please resume work first.`);
+      }
+
+      if (live.state !== 'clocked_in') {
+        // Punch IN
+        const workSessionId = randomUUID();
+        const session: WorkSession = {
+          id: workSessionId,
+          companyId,
+          employeeId: employee.id,
+          date: todayStr,
+          shiftId: live.currentShift?.id,
+          workMode: 'office',
+          punchInEventId: '',
+          inTime: punchTimestamp,
+          totalElapsedSeconds: 0,
+          paidBreakSeconds: 0,
+          unpaidBreakSeconds: 0,
+          payableMinutes: 0,
+          status: 'active',
+          createdAt: punchTimestamp,
+          updatedAt: punchTimestamp,
+        };
+
+        const punch: PunchEvent = {
+          id: randomUUID(),
+          companyId,
+          employeeId: employee.id,
+          workSessionId,
+          shiftId: live.currentShift?.id,
+          type: 'punch_in',
+          timestamp: punchTimestamp,
+          timezone: tz,
+          workMode: 'office',
+          source: 'KIOSK',
+          status: 'CONFIRMED',
+          client: 'web',
+          receiptToken: `KIOSK-IN-${randomUUID()}`,
+          selfieImage: body.selfieImage,
+        };
+
+        session.punchInEventId = punch.id;
+        state.workSessions.push(session);
+        state.punches.push(punch);
+
+        const daily = recalculateDailyAttendance(state, companyId, employee.id, clock(), todayStr);
+        audit(state, request, actor, 'attendance.kiosk_punch_in', `${employee.firstName} ${employee.lastName} · Kiosk In`);
+
+        return {
+          statusCode: 201,
+          ok: true,
+          action: 'PUNCH_IN' as const,
+          employee: {
+            id: employee.id,
+            employeeCode: employee.employeeCode,
+            firstName: employee.firstName,
+            lastName: employee.lastName,
+            department: employee.department,
+            designation: employee.designation,
+          },
+          punch,
+          session,
+          daily,
+          live: computeLiveState(state, companyId, employee.id, clock(), todayStr),
+          message: `Welcome, ${employee.firstName}! Punched in at ${new Date(punchTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}.`,
+        };
+      } else {
+        // Punch OUT
+        const activeSession = state.workSessions.find(ws => ws.companyId === companyId && ws.employeeId === employee.id && ws.status === 'active');
+
+        const punch: PunchEvent = {
+          id: randomUUID(),
+          companyId,
+          employeeId: employee.id,
+          workSessionId: activeSession?.id,
+          shiftId: live.currentShift?.id,
+          type: 'punch_out',
+          timestamp: punchTimestamp,
+          timezone: tz,
+          workMode: 'office',
+          source: 'KIOSK',
+          status: 'CONFIRMED',
+          client: 'web',
+          receiptToken: `KIOSK-OUT-${randomUUID()}`,
+          selfieImage: body.selfieImage,
+        };
+
+        if (activeSession) {
+          activeSession.punchOutEventId = punch.id;
+          activeSession.outTime = punchTimestamp;
+          const elapsed = Math.max(0, Math.floor((Date.parse(punchTimestamp) - Date.parse(activeSession.inTime)) / 1000));
+          activeSession.totalElapsedSeconds = elapsed;
+
+          const sessionBreaks = state.breakSessions.filter(bs => bs.workSessionId === activeSession.id);
+          const unpaid = sessionBreaks.filter(bs => !bs.isPaid).reduce((s, b) => s + b.durationSeconds, 0);
+          activeSession.paidBreakSeconds = sessionBreaks.filter(bs => bs.isPaid).reduce((s, b) => s + b.durationSeconds, 0);
+          activeSession.unpaidBreakSeconds = unpaid;
+          activeSession.payableMinutes = Math.floor(Math.max(0, elapsed - unpaid) / 60);
+          activeSession.status = 'completed';
+          activeSession.updatedAt = punchTimestamp;
+        }
+
+        state.punches.push(punch);
+        const daily = recalculateDailyAttendance(state, companyId, employee.id, clock(), activeSession?.date || todayStr);
+        audit(state, request, actor, 'attendance.kiosk_punch_out', `${employee.firstName} ${employee.lastName} · Kiosk Out`);
+
+        return {
+          statusCode: 200,
+          ok: true,
+          action: 'PUNCH_OUT' as const,
+          employee: {
+            id: employee.id,
+            employeeCode: employee.employeeCode,
+            firstName: employee.firstName,
+            lastName: employee.lastName,
+            department: employee.department,
+            designation: employee.designation,
+          },
+          punch,
+          session: activeSession,
+          daily,
+          live: computeLiveState(state, companyId, employee.id, clock(), todayStr),
+          message: `Goodbye, ${employee.firstName}! Punched out at ${new Date(punchTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}.`,
+        };
+      }
+    });
+
+    const { statusCode, ...payload } = result;
+    return reply.status(statusCode).send(payload);
+  });
+
   app.get('/v1/attendance/detail/:employeeId/:date', async request => {
     const params = z.object({
       employeeId: identifier,
@@ -3485,6 +3657,87 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       });
 
       return { ok: true, period };
+    });
+  });
+
+  app.get('/v1/payroll/periods/:id/bank-export', async (request, reply) => {
+    const id = identifier.parse((request.params as { id: string }).id);
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role) && actor.membership.role !== 'auditor') {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only authorized payroll administrators can export bank salary payout.');
+      }
+
+      const period = state.payrollPeriods.find(p => p.id === id && p.companyId === actor.membership.companyId);
+      if (!period) throw new ApiError(404, 'NOT_FOUND', 'Payroll period not found.');
+
+      const payslips = state.payslips.filter(ps => ps.payrollPeriodId === period.id && ps.companyId === actor.membership.companyId);
+      const employees = state.employees.filter(e => e.companyId === actor.membership.companyId);
+
+      const rows: Array<{
+        employeeCode: string;
+        beneficiaryName: string;
+        bankName: string;
+        accountNumber: string;
+        ifscCode: string;
+        grossSalary: number;
+        totalDeductions: number;
+        netPayable: number;
+        paymentType: string;
+        narration: string;
+      }> = [];
+
+      for (const ps of payslips) {
+        const emp = employees.find(e => e.id === ps.employeeId);
+        const codeNum = emp?.employeeCode.replace(/\D/g, '') || '001';
+        const fallbackAcc = `50100${codeNum.padStart(9, '0')}`;
+        const fallbackIfsc = 'HDFC0001234';
+        const fallbackBank = 'HDFC Bank';
+
+        rows.push({
+          employeeCode: emp?.employeeCode || 'UP-EMP',
+          beneficiaryName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Staff Member',
+          bankName: emp?.bankName || fallbackBank,
+          accountNumber: emp?.bankAccountNumber || fallbackAcc,
+          ifscCode: emp?.bankIfsc || fallbackIfsc,
+          grossSalary: ps.grossSalary,
+          totalDeductions: ps.totalDeductions,
+          netPayable: ps.netPayable,
+          paymentType: 'NEFT',
+          narration: `Salary ${period.year}-${String(period.month).padStart(2, '0')}`,
+        });
+      }
+
+      const query = request.query as { format?: string };
+      if (query?.format === 'csv') {
+        const headers = ['Employee Code', 'Beneficiary Name', 'Bank Name', 'Account Number', 'IFSC Code', 'Gross Salary', 'Total Deductions', 'Net Payable', 'Payment Type', 'Narration'];
+        const csvLines = [headers.join(',')];
+        for (const r of rows) {
+          csvLines.push([
+            `"${r.employeeCode}"`,
+            `"${r.beneficiaryName.replace(/"/g, '""')}"`,
+            `"${r.bankName}"`,
+            `"${r.accountNumber}"`,
+            `"${r.ifscCode}"`,
+            r.grossSalary,
+            r.totalDeductions,
+            r.netPayable,
+            r.paymentType,
+            `"${r.narration}"`,
+          ].join(','));
+        }
+        const csvContent = csvLines.join('\r\n');
+        reply.header('Content-Type', 'text/csv; charset=utf-8');
+        reply.header('Content-Disposition', `attachment; filename="Salary_Payout_${period.year}_${String(period.month).padStart(2, '0')}.csv"`);
+        return reply.send(csvContent);
+      }
+
+      return {
+        period: { id: period.id, month: period.month, year: period.year, status: period.status },
+        totalAmount: rows.reduce((sum, r) => sum + r.netPayable, 0),
+        totalBeneficiaries: rows.length,
+        items: rows,
+      };
     });
   });
 

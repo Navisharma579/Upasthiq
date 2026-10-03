@@ -5,6 +5,7 @@ import {
   Briefcase,
   Calendar,
   CalendarCheck,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -44,6 +45,7 @@ import { Admins } from './Admins';
 import { ApprovalsHub } from './ApprovalsHub';
 import { Assets } from './Assets';
 import { Recruitment } from './Recruitment';
+import { Kiosk } from './Kiosk';
 import {
   Avatar,
   Brand,
@@ -72,6 +74,7 @@ export default function App() {
     | 'announcements'
     | 'assets'
     | 'recruitment'
+    | 'kiosk'
     | 'helpdesk'
     | 'people'
     | 'profile'
@@ -486,6 +489,15 @@ export default function App() {
 
               <button
                 type="button"
+                className={`sidebar-nav-item ${activeTab === 'kiosk' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('kiosk'); setSidebarOpen(false); }}
+              >
+                <Camera size={18} />
+                <span>Front-Desk Kiosk</span>
+              </button>
+
+              <button
+                type="button"
                 className={`sidebar-nav-item ${activeTab === 'shifts' ? 'active' : ''}`}
                 onClick={() => { setActiveTab('shifts'); setSidebarOpen(false); }}
               >
@@ -749,6 +761,10 @@ export default function App() {
 
           {activeTab === 'recruitment' && (
             <Recruitment session={session} canManage={canManage} />
+          )}
+
+          {activeTab === 'kiosk' && (
+            <Kiosk session={session} />
           )}
 
           {activeTab === 'helpdesk' && (

@@ -20,6 +20,11 @@ export interface EmployeeInput {
   address?: string;
   emergencyContactName?: string;
   emergencyContactPhone?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankName?: string;
+  panNumber?: string;
+  uanNumber?: string;
   role?: Role;
   password?: string;
 }
@@ -99,7 +104,7 @@ export interface PunchEvent {
   gpsTimestamp?: string;
   timezone?: string;
   workMode?: WorkMode;
-  source?: 'WEB' | 'ANDROID' | 'IOS' | 'KIOSK';
+  source?: 'WEB' | 'ANDROID' | 'IOS' | 'KIOSK' | 'SYSTEM';
   status?: 'CONFIRMED' | 'PENDING_SYNC' | 'REJECTED' | 'FLAGGED_REVIEW';
   policyVersion?: number;
   location?: PunchLocation;

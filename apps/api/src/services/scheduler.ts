@@ -111,6 +111,7 @@ export function autoCloseForgottenWorkSessions(
         action: 'attendance.auto_closed_missing_punchout',
         targetLabel: `Session ${session.date} auto-closed after ${maxHours}h`,
         createdAt: currentTime,
+        requestId: `cron-${randomUUID()}`,
       });
     }
   }
@@ -185,6 +186,7 @@ export function creditMonthlyLeaveAccrual(
         action: 'leave.monthly_accrual_credited',
         targetLabel: `${emp.firstName} ${emp.lastName} (${currentMonth})`,
         createdAt: currentTime,
+        requestId: `cron-${randomUUID()}`,
       });
     }
   }
