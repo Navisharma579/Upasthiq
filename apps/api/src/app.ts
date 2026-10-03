@@ -8,6 +8,7 @@ import type {
   AuditEvent, Company, Employee, EmployeeInput, Invitation, Role, Session,
   OfficeLocation, Shift, PunchEvent, PunchLocation, AttendanceLiveState, DailyAttendance, AttendanceDayStatus,
   AttendanceRegularization, LeaveRequest, OfflineSyncResult, OfflineSyncResponse, LeaveBalanceSummary,
+  LeaveType, LeaveRosterItem,
   WorkSession, BreakSession,
   JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
   Permission, CompanyHoliday, EmployeeDocument, SelfServiceRequest, EmployeeDashboardData,
@@ -16,7 +17,7 @@ import type {
 import { calculateDistanceMeters, evaluateGeofence } from './geo.js';
 import { checkPassword, decryptSecret, digest, encryptSecret, equalSecret, hashPassword, newTotpSecret, token, verifyTotp } from './security.js';
 import { Store, StoreConflictError, type InvitationRecord, type Membership, type SessionRecord, type State, type UserRecord } from './store.js';
-import { sendAutomationEmail } from './services/n8n.js';
+import { sendAutomationEmail, isEmailDeliveryConfigured } from './services/email.js';
 
 const COOKIE_NAME = 'upasthiq_session';
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
@@ -135,7 +136,7 @@ const employeeSchema = z.object({
   employeeCode: z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/, 'Use letters, digits, hyphens or underscores').transform(value => value.toUpperCase()),
   firstName: label(80), lastName: label(80), email, department: label(), designation: label(),
   employmentType: z.enum(['full_time', 'part_time', 'contract', 'intern']), joinedOn: date,
-  status: z.enum(employeeStatuses), office: label(120), managerId: optionalIdentifier, phone: optionalPhone,
+  status: z.enum(employeeStatuses), office: label(120), managerId: optionalIdentifier, shiftId: optionalIdentifier, phone: optionalPhone,
   address: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(250).optional()),
   emergencyContactName: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(100).optional()),
   emergencyContactPhone: optionalPhone,
@@ -272,6 +273,15 @@ const applyLeaveSchema = z.object({
   startDate: date,
   endDate: date,
   reason: label(250),
+  dayType: z.enum(['full', 'first_half', 'second_half']).optional(),
+});
+
+const adjustLeaveSchema = z.object({
+  employeeId: identifier,
+  leaveTypeId: identifier,
+  days: z.number().positive().max(60),
+  type: z.enum(['credit', 'debit']),
+  reason: label(250),
 });
 
 const decideLeaveSchema = z.object({
@@ -393,7 +403,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'POST /v1/attendance/punch-in', 'POST /v1/attendance/punch-out', 'POST /v1/attendance/punch',
         'POST /v1/attendance/break/start', 'POST /v1/attendance/break/end',
         'POST /v1/attendance/sync-offline',
-        'POST /v1/attendance/regularize', 'GET /v1/attendance/regularize',
+        'POST /v1/attendance/regularize', 'GET /v1/attendance/regularize', 'POST /v1/attendance/regularize/:id/cancel',
         'GET /v1/leaves/types', 'GET /v1/leaves/balances', 'POST /v1/leaves/apply', 'POST /v1/leaves/requests/:id/cancel',
         'GET /v1/leaves/requests',
         'GET /v1/payroll/payslips',
@@ -491,6 +501,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   function getEmployeeShift(state: State, companyId: string, _employeeId?: string): Shift {
+    if (_employeeId) {
+      const emp = state.employees.find(e => e.id === _employeeId && e.companyId === companyId);
+      if (emp?.shiftId) {
+        const assigned = state.shifts.find(s => s.id === emp.shiftId && s.companyId === companyId && s.active);
+        if (assigned) return assigned;
+      }
+    }
     const activeShifts = state.shifts.filter(s => s.companyId === companyId && s.active);
     return activeShifts[0] ?? {
       id: 'default-shift',
@@ -537,13 +554,48 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }));
   }
 
+  function getCompanyLeaveTypes(state: State, companyId: string): LeaveType[] {
+    let activeTypes = state.leaveTypes.filter(lt => lt.companyId === companyId && lt.active);
+    if (activeTypes.length === 0) {
+      const defaults: LeaveType[] = [
+        { id: 'lt-cl', companyId, name: 'Casual Leave', code: 'CL', annualQuota: 12, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
+        { id: 'lt-el', companyId, name: 'Earned Leave (Privilege)', code: 'EL', annualQuota: 15, carryForwardLimit: 30, sandwichRule: true, encashable: true, active: true },
+        { id: 'lt-sl', companyId, name: 'Sick Leave', code: 'SL', annualQuota: 10, carryForwardLimit: 10, sandwichRule: false, encashable: false, active: true },
+        { id: 'lt-comp', companyId, name: 'Compensatory Off', code: 'COMP', annualQuota: 5, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
+      ];
+      state.leaveTypes.push(...defaults);
+      activeTypes = defaults;
+    }
+    return activeTypes;
+  }
+
+  function ensureEmployeeLeaveAllocation(state: State, companyId: string, employeeId: string) {
+    const types = getCompanyLeaveTypes(state, companyId);
+    for (const lt of types) {
+      const exists = state.leaveLedger.some(l => l.companyId === companyId && l.employeeId === employeeId && l.leaveTypeId === lt.id);
+      if (!exists) {
+        state.leaveLedger.push({
+          id: randomUUID(),
+          companyId,
+          employeeId,
+          leaveTypeId: lt.id,
+          entryType: 'OPENING_BALANCE',
+          days: lt.annualQuota,
+          reason: 'Initial annual leave quota allocation',
+          timestamp: now(),
+        });
+      }
+    }
+  }
+
   function computeLeaveBalances(state: State, companyId: string, employeeId: string): LeaveBalanceSummary[] {
-    const activeTypes = state.leaveTypes.filter(lt => lt.companyId === companyId && lt.active);
+    const activeTypes = getCompanyLeaveTypes(state, companyId);
+    ensureEmployeeLeaveAllocation(state, companyId, employeeId);
     const entries = state.leaveLedger.filter(l => l.companyId === companyId && l.employeeId === employeeId);
 
     return activeTypes.map(lt => {
       const typeEntries = entries.filter(e => e.leaveTypeId === lt.id);
-      const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
+      const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION', 'ADJUSTMENT'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
       const consumed = typeEntries.filter(e => e.entryType === 'CONSUMPTION').reduce((s, e) => s + e.days, 0);
       const reserved = typeEntries.filter(e => e.entryType === 'RESERVATION').reduce((s, e) => s + e.days, 0);
       const available = Math.max(0, credits - consumed - reserved);
@@ -746,14 +798,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       audit(state, request, { user, membership: state.memberships.find(m => m.userId === user.id) ?? { id: '', companyId: state.companies[0]?.id ?? '', userId: user.id, role: 'employee', active: true } }, 'auth.password_reset_requested', user.email);
       return { resetUrl, email: user.email, name: user.name };
     });
-    // Never expose a recovery credential to an unauthenticated caller.
     if (recovery) {
-      if (!process.env.N8N_WEBHOOK_URL && !options.demoMode) {
-        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Local demonstration links are available only in demo mode.');
+      if (!isEmailDeliveryConfigured() && !options.demoMode) {
+        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Email delivery is not configured. Configure SMTP credentials or RESEND_API_KEY in .env, or use demo mode.');
       }
-      await sendAutomationEmail({ to: recovery.email, name: recovery.name, subject: 'Reset your Upasthiq password', type: 'password_reset', message: `Use this link to reset your password: ${recovery.resetUrl}\nThe link expires in one hour. If you did not request this, ignore this message.` });
+      await sendAutomationEmail({
+        to: recovery.email,
+        name: recovery.name,
+        subject: 'Reset your Upasthiq password',
+        type: 'password_reset',
+        actionUrl: recovery.resetUrl,
+        message: `Use this link to reset your password:\n${recovery.resetUrl}\n\nThe link expires in one hour. If you did not request this, ignore this message.`,
+      });
     }
-    return { ok: true, message: 'If this account exists, check your email for reset instructions. If no message arrives, contact your administrator.', resetUrl: (options.demoMode && recovery) ? recovery.resetUrl : undefined };
+    return { ok: true, message: 'If this account exists, check your email for reset instructions. If no message arrives, contact your administrator.', resetUrl: (options.demoMode || !isEmailDeliveryConfigured()) && recovery ? recovery.resetUrl : undefined };
   });
 
   app.post('/v1/auth/reset-password', authLimit, async (request, reply) => {
@@ -986,6 +1044,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       delete employee.address;
       delete employee.emergencyContactName;
       delete employee.emergencyContactPhone;
+      delete employee.shiftId;
 
       Object.assign(employee, body, { version: nextVersion, updatedAt: now() });
       if (!body.managerId) delete employee.managerId;
@@ -993,6 +1052,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!body.address) delete employee.address;
       if (!body.emergencyContactName) delete employee.emergencyContactName;
       if (!body.emergencyContactPhone) delete employee.emergencyContactPhone;
+      if (!body.shiftId) delete employee.shiftId;
 
       if (['suspended', 'exited', 'invited'].includes(employee.status)) {
         const linked = state.memberships.filter(item => item.companyId === employee.companyId && item.employeeId === id);
@@ -1600,7 +1660,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       employeeId: identifier,
       role: z.enum(['hr', 'employee']).default('employee').optional(),
     }).parse(request.body);
-    const result = await options.store.transaction(state => {
+    const txResult = await options.store.transaction(state => {
       const actor = identity(state, request, MANAGE);
       const assignedRole = body.role || 'employee';
       if (assignedRole !== 'employee' && actor.membership.role !== 'owner') {
@@ -1630,22 +1690,39 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
       const activationUrl = `${webOrigin}/activate?token=${rawToken}`;
       
-      if (!process.env.N8N_WEBHOOK_URL && !options.demoMode) {
-        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Local demonstration links are available only in demo mode.');
+      if (!isEmailDeliveryConfigured() && !options.demoMode) {
+        throw new ApiError(503, 'DELIVERY_NOT_CONFIGURED', 'Invitation delivery is not configured. Configure SMTP credentials or RESEND_API_KEY in .env, or use demo mode.');
       }
 
-      // Fire-and-forget email automation
-      sendAutomationEmail({
-        to: employee.email,
-        subject: `Invitation to Join ${companyName}`,
-        message: `Dear ${employee.firstName} ${employee.lastName},\n\nYou have been invited to join the ${companyName} workspace.\n\nPlease activate your account and set up your password by clicking on the secure link below:\n${activationUrl}\n\nOnce activated, you can log in through our Web Portal or by downloading our Mobile App.\n\nNote: This invitation link is valid for a limited time.\n\nBest regards,\n${companyName} HR Team`,
-        name: `${employee.firstName} ${employee.lastName}`,
-        type: 'invitation'
-      }).catch(err => console.error('Email automation failed:', err));
-
-      return { invitation: { ...invitationDto(invitation), activationUrl: options.demoMode ? activationUrl : undefined } };
+      return {
+        invitation,
+        activationUrl,
+        companyName,
+        recipientEmail: employee.email,
+        recipientName: `${employee.firstName} ${employee.lastName}`,
+      };
     });
-    return reply.status(201).send(result);
+
+    const emailResult = await sendAutomationEmail({
+      to: txResult.recipientEmail,
+      subject: `Invitation to Join ${txResult.companyName}`,
+      message: `Dear ${txResult.recipientName},\n\nYou have been invited to join the ${txResult.companyName} workspace.\n\nPlease activate your account and set up your password by clicking on the secure link below:\n${txResult.activationUrl}\n\nOnce activated, you can log in through our Web Portal or by downloading our Mobile App.\n\nNote: This invitation link is valid for 72 hours.\n\nBest regards,\n${txResult.companyName} HR Team`,
+      name: txResult.recipientName,
+      type: 'invitation',
+      actionUrl: txResult.activationUrl,
+      companyName: txResult.companyName,
+    });
+
+    return reply.status(201).send({
+      invitation: {
+        ...invitationDto(txResult.invitation),
+        activationUrl: (options.demoMode || !isEmailDeliveryConfigured()) ? txResult.activationUrl : undefined,
+        previewUrl: emailResult.previewUrl,
+      },
+      activationUrl: txResult.activationUrl,
+      previewUrl: emailResult.previewUrl,
+      emailDelivery: emailResult,
+    });
   });
   app.post('/v1/invitations/accept', authLimit, async (request, reply) => {
     const body = z.object({ token: z.string().min(32).max(128), name: label(160), password, client }).parse(request.body);
@@ -2565,7 +2642,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.get('/v1/attendance/regularize', async request => {
     const query = z.object({
-      status: z.enum(['pending', 'approved', 'rejected']).optional(),
+      status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
       ...pagination,
     }).parse(request.query);
 
@@ -2599,6 +2676,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  app.post('/v1/attendance/regularize/:id/cancel', async request => {
+    const params = z.object({ id: identifier }).parse(request.params);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      const reg = state.regularizations.find(r => r.id === params.id && r.companyId === actor.membership.companyId);
+      if (!reg) throw new ApiError(404, 'NOT_FOUND', 'Regularization request not found.');
+      if (reg.status !== 'pending') throw new ApiError(409, 'ALREADY_DECIDED', 'Only pending regularization requests can be cancelled.');
+      if (reg.employeeId !== actor.membership.employeeId && !PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'You can only cancel your own regularization requests.');
+      }
+
+      reg.status = 'cancelled';
+      reg.updatedAt = now();
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'attendance.regularization_cancelled',
+        targetLabel: `Regularization for ${reg.date} cancelled`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, regularization: reg };
+    });
+  });
+
   app.post('/v1/attendance/regularize/:id/decide', async request => {
     const params = z.object({ id: identifier }).parse(request.params);
     const body = decideRegularizeSchema.parse(request.body);
@@ -2627,6 +2733,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (reg.status === 'approved') {
         const shift = getEmployeeShift(state, actor.membership.companyId, reg.employeeId);
         let daily = state.dailyAttendance.find(d => d.companyId === actor.membership.companyId && d.employeeId === reg.employeeId && d.date === reg.date);
+        
+        const inTime = reg.requestedIn ? `${reg.date}T${reg.requestedIn}:00.000Z` : `${reg.date}T${shift.startTime}:00.000Z`;
+        const outTime = reg.requestedOut ? `${reg.date}T${reg.requestedOut}:00.000Z` : `${reg.date}T${shift.endTime}:00.000Z`;
+
+        let workedMinutes = shift.fullDayMinutes;
+        if (reg.requestedIn && reg.requestedOut) {
+          const s = Date.parse(inTime);
+          const e = Date.parse(outTime);
+          if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+            workedMinutes = Math.round((e - s) / (60 * 1000));
+          }
+        }
+
         if (!daily) {
           daily = {
             id: randomUUID(),
@@ -2634,21 +2753,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             employeeId: reg.employeeId,
             date: reg.date,
             shiftId: shift.id,
-            totalWorkMinutes: shift.fullDayMinutes,
-            payableMinutes: shift.fullDayMinutes,
+            totalWorkMinutes: workedMinutes,
+            payableMinutes: Math.max(workedMinutes, shift.fullDayMinutes),
             breakMinutes: 0,
             status: 'present',
-            overtimeMinutes: 0,
-            firstPunchIn: reg.requestedIn ? `${reg.date}T${reg.requestedIn}:00.000Z` : `${reg.date}T${shift.startTime}:00.000Z`,
-            lastPunchOut: reg.requestedOut ? `${reg.date}T${reg.requestedOut}:00.000Z` : `${reg.date}T${shift.endTime}:00.000Z`,
+            overtimeMinutes: Math.max(0, workedMinutes - shift.fullDayMinutes),
+            firstPunchIn: inTime,
+            lastPunchOut: outTime,
           };
           state.dailyAttendance.push(daily);
         } else {
           daily.status = 'present';
-          daily.totalWorkMinutes = Math.max(daily.totalWorkMinutes, shift.fullDayMinutes);
+          daily.totalWorkMinutes = Math.max(daily.totalWorkMinutes, workedMinutes);
           daily.payableMinutes = Math.max(daily.payableMinutes, shift.fullDayMinutes);
-          if (reg.requestedIn) daily.firstPunchIn = `${reg.date}T${reg.requestedIn}:00.000Z`;
-          if (reg.requestedOut) daily.lastPunchOut = `${reg.date}T${reg.requestedOut}:00.000Z`;
+          if (reg.requestedIn) daily.firstPunchIn = inTime;
+          if (reg.requestedOut) daily.lastPunchOut = outTime;
+          daily.overtimeMinutes = Math.max(0, daily.totalWorkMinutes - shift.fullDayMinutes);
         }
       }
 
@@ -2677,43 +2797,47 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get('/v1/leaves/balances', async request => {
-    const query = z.object({ employeeId: identifier.optional() }).parse(request.query);
+    const query = z.object({
+      employeeId: identifier.optional(),
+      all: z.enum(['true', 'false']).optional(),
+    }).parse(request.query);
+
     return options.store.read(state => {
       const actor = identity(state, request);
+      const isPrivileged = PRIVILEGED.includes(actor.membership.role);
+
+      let roster: LeaveRosterItem[] = [];
+      if (isPrivileged && (query.all === 'true' || (!query.employeeId && !actor.membership.employeeId))) {
+        const activeEmps = state.employees.filter(e => e.companyId === actor.membership.companyId && e.status === 'active');
+        roster = activeEmps.map(emp => ({
+          employee: {
+            id: emp.id,
+            employeeCode: emp.employeeCode,
+            firstName: emp.firstName,
+            lastName: emp.lastName,
+            department: emp.department,
+            designation: emp.designation,
+          },
+          balances: computeLeaveBalances(state, actor.membership.companyId, emp.id),
+        }));
+      }
+
       const targetEmpId = query.employeeId || actor.membership.employeeId;
-      if (!targetEmpId) throw new ApiError(400, 'EMPLOYEE_REQUIRED', 'Employee ID is required.');
+      if (!targetEmpId) {
+        return { balances: [], roster };
+      }
 
       const emp = state.employees.find(e => e.id === targetEmpId && e.companyId === actor.membership.companyId);
       if (!emp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
 
       const isSelf = actor.membership.employeeId === targetEmpId;
       const isManager = emp.managerId === actor.membership.employeeId;
-      if (!isSelf && !isManager && !PRIVILEGED.includes(actor.membership.role)) {
+      if (!isSelf && !isManager && !isPrivileged) {
         throw new ApiError(403, 'ACCESS_DENIED', 'You do not have permission to view leave balances for this employee.');
       }
 
-      const activeTypes = state.leaveTypes.filter(lt => lt.companyId === actor.membership.companyId && lt.active);
-      const entries = state.leaveLedger.filter(l => l.companyId === actor.membership.companyId && l.employeeId === targetEmpId);
-
-      const balances: LeaveBalanceSummary[] = activeTypes.map(lt => {
-        const typeEntries = entries.filter(e => e.leaveTypeId === lt.id);
-        const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
-        const consumed = typeEntries.filter(e => e.entryType === 'CONSUMPTION').reduce((s, e) => s + e.days, 0);
-        const reserved = typeEntries.filter(e => e.entryType === 'RESERVATION').reduce((s, e) => s + e.days, 0);
-        const available = Math.max(0, credits - consumed - reserved);
-        return {
-          leaveTypeId: lt.id,
-          name: lt.name,
-          code: lt.code,
-          annualQuota: lt.annualQuota,
-          accrued: credits,
-          consumed,
-          reserved,
-          available,
-        };
-      });
-
-      return { balances };
+      const balances = computeLeaveBalances(state, actor.membership.companyId, targetEmpId);
+      return { balances, roster };
     });
   });
 
@@ -2726,17 +2850,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
       if (body.startDate > body.endDate) throw new ApiError(400, 'INVALID_DATE_RANGE', 'Start date must be before or equal to end date.');
 
-      const lt = state.leaveTypes.find(l => l.id === body.leaveTypeId && l.companyId === actor.membership.companyId && l.active);
+      const activeTypes = getCompanyLeaveTypes(state, actor.membership.companyId);
+      const lt = activeTypes.find(l => l.id === body.leaveTypeId && l.companyId === actor.membership.companyId && l.active);
       if (!lt) throw new ApiError(404, 'NOT_FOUND', 'Leave type not found.');
 
       // Calculate days
-      const startMs = Date.parse(`${body.startDate}T00:00:00.000Z`);
-      const endMs = Date.parse(`${body.endDate}T00:00:00.000Z`);
-      const requestedDays = Math.round((endMs - startMs) / (24 * 3600 * 1000)) + 1;
+      let requestedDays: number;
+      if (body.dayType && body.dayType !== 'full' && body.startDate === body.endDate) {
+        requestedDays = 0.5;
+      } else {
+        const startMs = Date.parse(`${body.startDate}T00:00:00.000Z`);
+        const endMs = Date.parse(`${body.endDate}T00:00:00.000Z`);
+        requestedDays = Math.round((endMs - startMs) / (24 * 3600 * 1000)) + 1;
+      }
 
       // Check balance
+      ensureEmployeeLeaveAllocation(state, actor.membership.companyId, employeeId);
       const typeEntries = state.leaveLedger.filter(l => l.companyId === actor.membership.companyId && l.employeeId === employeeId && l.leaveTypeId === body.leaveTypeId);
-      const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
+      const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION', 'ADJUSTMENT'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
       const consumed = typeEntries.filter(e => e.entryType === 'CONSUMPTION').reduce((s, e) => s + e.days, 0);
       const reserved = typeEntries.filter(e => e.entryType === 'RESERVATION').reduce((s, e) => s + e.days, 0);
       const available = Math.max(0, credits - consumed - reserved);
@@ -2765,6 +2896,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         endDate: body.endDate,
         requestedDays,
         reason: body.reason,
+        dayType: body.dayType || 'full',
         status: 'pending',
         createdAt: now(),
         updatedAt: now(),
@@ -2798,6 +2930,32 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  app.post('/v1/leaves/adjust', async (request, reply) => {
+    const body = adjustLeaveSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request, MANAGE);
+      const emp = state.employees.find(e => e.id === body.employeeId && e.companyId === actor.membership.companyId);
+      if (!emp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
+      const lt = state.leaveTypes.find(l => l.id === body.leaveTypeId && l.companyId === actor.membership.companyId && l.active);
+      if (!lt) throw new ApiError(404, 'NOT_FOUND', 'Leave type not found.');
+
+      const entryType = body.type === 'credit' ? 'ADJUSTMENT' : 'CONSUMPTION';
+      state.leaveLedger.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        employeeId: body.employeeId,
+        leaveTypeId: body.leaveTypeId,
+        entryType,
+        days: body.days,
+        reason: body.reason,
+        timestamp: now(),
+      });
+
+      audit(state, request, actor, 'leave.adjusted', `${body.type.toUpperCase()} ${body.days}d ${lt.name} for ${emp.firstName} ${emp.lastName}`);
+      return reply.status(200).send({ ok: true, balances: computeLeaveBalances(state, actor.membership.companyId, body.employeeId) });
+    });
+  });
+
   app.get('/v1/leaves/requests', async request => {
     const query = z.object({
       status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
@@ -2827,7 +2985,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const lt = state.leaveTypes.find(l => l.id === r.leaveTypeId);
         return {
           ...r,
-          employee: emp ? { id: emp.id, employeeCode: emp.employeeCode, firstName: emp.firstName, lastName: emp.lastName, department: emp.department } : undefined,
+          employee: emp ? { id: emp.id, employeeCode: emp.employeeCode, firstName: emp.firstName, lastName: emp.lastName, department: emp.department, designation: emp.designation } : undefined,
           leaveType: lt ? { name: lt.name, code: lt.code } : undefined,
         };
       });
@@ -2917,6 +3075,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         createdAt: now(),
         requestId: request.id,
       });
+
+      // Automated email notification to employee
+      if (targetEmp?.email) {
+        const companyName = state.companies.find(c => c.id === actor.membership.companyId)?.name || 'Upasthiq HRMS';
+        const isApproved = req.status === 'approved';
+        sendAutomationEmail({
+          to: targetEmp.email,
+          subject: `Leave Request ${isApproved ? 'Approved' : 'Declined'} (${req.startDate} to ${req.endDate})`,
+          message: `Dear ${targetEmp.firstName},\n\nYour leave application for ${req.requestedDays} day(s) from ${req.startDate} to ${req.endDate} has been ${isApproved ? 'APPROVED' : 'DECLINED'} by ${actor.user.name}.\n\nDecision note: ${body.reason || (isApproved ? 'Approved' : 'Declined by administration')}\n\nBest regards,\n${companyName} HR Team`,
+          name: `${targetEmp.firstName} ${targetEmp.lastName}`,
+          type: isApproved ? 'leave_approved' : 'leave_rejected',
+        }).catch(() => {});
+      }
 
       return { ok: true, request: req };
     });

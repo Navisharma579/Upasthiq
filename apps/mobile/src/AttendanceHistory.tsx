@@ -7,6 +7,7 @@ import { api } from './api';
 import { durationLabel, timeLabel } from './attendance';
 import { attendanceStatuses, historyQuery, historyRange, type HistoryFilter } from './history';
 import { readableStatus } from './validation';
+import { RegularizationModal } from './RegularizationModal';
 
 type Summary = { days: number; workedMinutes: number; breakMinutes: number; late: number; overtimeMinutes: number };
 type Detail = { workSessions: WorkSession[]; breakSessions: BreakSession[]; daily?: DailyAttendance };
@@ -16,6 +17,8 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
   const [filter, setFilter] = useState(() => historyRange('month', session.company.timezone));
   const [draft, setDraft] = useState<HistoryFilter>(filter);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [regDate, setRegDate] = useState<string | null>(null);
+  const [regNotice, setRegNotice] = useState('');
   const [picker, setPicker] = useState<'from' | 'to' | null>(null);
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
@@ -55,7 +58,22 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
   }
   if (!session.user.employeeId) return <View style={s.empty}><Ionicons name="people-outline" size={34} color="#78909C" /><Text style={s.title}>No personal attendance</Text><Text style={s.muted}>Your account has no employee profile. Open Workspace → Team attendance to view records you can manage.</Text></View>;
   return <View style={s.stack}>
-    <View style={s.row}><View style={{ flex: 1 }}><Text style={s.overline}>MY WORKDAY</Text><Text style={s.title}>Attendance</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Filter attendance" style={s.iconButton} onPress={() => { setDraft(filter); setDraftError(''); setFiltersOpen(true); }}><Ionicons name="options-outline" size={23} color="#102B55" /></Pressable></View>
+    <View style={s.row}>
+      <View style={{ flex: 1 }}><Text style={s.overline}>MY WORKDAY</Text><Text style={s.title}>Attendance</Text></View>
+      <Pressable accessibilityRole="button" accessibilityLabel="Request attendance correction" style={s.headerRegButton} onPress={() => setRegDate(new Date().toISOString().slice(0, 10))}>
+        <Ionicons name="document-text-outline" size={16} color="#15803D" />
+        <Text style={s.headerRegText}>Correction</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Filter attendance" style={s.iconButton} onPress={() => { setDraft(filter); setDraftError(''); setFiltersOpen(true); }}>
+        <Ionicons name="options-outline" size={23} color="#102B55" />
+      </Pressable>
+    </View>
+    {regNotice ? (
+      <View style={s.noticeBox}>
+        <Ionicons name="checkmark-circle" size={18} color="#15803D" />
+        <Text style={s.noticeText}>{regNotice}</Text>
+      </View>
+    ) : null}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
       {([['month', 'This month'], ['previous', 'Last month'], ['week', 'Last 7 days']] as const).map(([key,title]) => <Pressable key={key} accessibilityRole="button" style={[s.chip, filter.from === historyRange(key, session.company.timezone).from && s.selectedChip]} onPress={() => apply(historyRange(key, session.company.timezone))}><Text style={s.chipText}>{title}</Text></Pressable>)}
       <Pressable accessibilityRole="button" style={s.chip} onPress={() => { setDraft(filter); setFiltersOpen(true); }}><Text style={s.chipText}>Custom dates</Text></Pressable>
@@ -83,11 +101,38 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
         {(detail.workSessions ?? []).map(work => <View style={s.record} key={work.id}><Text style={s.section}>{readableStatus(work.workMode)} · {readableStatus(work.status)}</Text><Text style={s.time}>{timeLabel(work.inTime,session.company.timezone)} → {timeLabel(work.outTime,session.company.timezone)}</Text><Text style={s.muted}>Payable: {durationLabel(work.payableMinutes * 60)}</Text>{work.inLocation && <Pressable onPress={() => { void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${work.inLocation!.latitude},${work.inLocation!.longitude}`).catch(() => setDetailError('Unable to open maps.')); }}><Text style={s.link}>View punch-in location</Text></Pressable>}</View>)}
         {(detail.breakSessions ?? []).map(b => <View style={s.record} key={b.id}><Text style={s.section}>{readableStatus(b.breakType)} break</Text><Text>{timeLabel(b.startTime,session.company.timezone)} → {timeLabel(b.endTime,session.company.timezone)}</Text><Text style={s.muted}>{durationLabel(b.durationSeconds)} · {b.isPaid ? 'Paid' : 'Unpaid'}</Text></View>)}
         <Text style={s.muted}>Breaks: {durationLabel((expanded?.breakMinutes ?? 0) * 60)} · Overtime: {durationLabel((expanded?.overtimeMinutes ?? 0) * 60)}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            const d = expanded!.date;
+            setExpanded(null);
+            setRegDate(d);
+          }}
+          style={[s.primary, { marginTop: 14, backgroundColor: '#102B55' }]}
+        >
+          <Text style={s.white}>Request correction for this day</Text>
+        </Pressable>
       </>}
     </ScrollView></Modal>
+    {Boolean(regDate) && (
+      <RegularizationModal
+        visible={Boolean(regDate)}
+        initialDate={regDate!}
+        session={session}
+        onClose={() => setRegDate(null)}
+        onSuccess={msg => {
+          setRegNotice(msg);
+          setReload(v => v + 1);
+        }}
+      />
+    )}
   </View>;
 }
 
 const s = StyleSheet.create({
   stack:{gap:18},row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12},overline:{fontSize:10,fontWeight:'800',letterSpacing:1.7,color:'#15803D'},title:{fontSize:28,fontWeight:'700',color:'#102B55'},section:{fontSize:16,fontWeight:'700',color:'#102B55'},muted:{fontSize:12,color:'#64748B',lineHeight:20},small:{fontSize:10,color:'#64748B'},chips:{gap:8},chip:{paddingVertical:11,paddingHorizontal:15,borderRadius:24,backgroundColor:'white',borderWidth:1,borderColor:'#E2E8F0'},selectedChip:{backgroundColor:'#DCFCE7',borderColor:'#86EFAC'},chipText:{fontSize:12,fontWeight:'600',color:'#14532D'},iconButton:{minHeight:44,minWidth:44,alignItems:'center',justifyContent:'center',padding:8,borderRadius:14,backgroundColor:'white'},summary:{flexDirection:'row',backgroundColor:'#EAF3F0',padding:18,borderRadius:20,gap:8},metric:{fontSize:22,fontWeight:'700',color:'#102B55',marginBottom:5},record:{gap:14,padding:18,borderRadius:20,backgroundColor:'white',borderWidth:1,borderColor:'#E2E8F0'},dateBox:{width:48,alignItems:'center',paddingVertical:7,borderRadius:13,backgroundColor:'#F1F5F9'},day:{fontSize:22,fontWeight:'700',color:'#102B55'},status:{fontSize:12,fontWeight:'600',marginTop:5},times:{flexDirection:'row',paddingTop:12,borderTopWidth:1,borderColor:'#F1F5F9'},time:{fontSize:14,fontWeight:'600',color:'#1E293B',marginTop:5},empty:{alignItems:'center',gap:12,padding:25,backgroundColor:'white',borderRadius:20},error:{color:'#B91C1C',lineHeight:21},refresh:{flexDirection:'row',gap:6,alignItems:'center',padding:10},link:{color:'#15803D',fontWeight:'600'},backdrop:{flex:1,justifyContent:'flex-end',backgroundColor:'#102B5577',paddingTop:80},sheet:{padding:24,paddingBottom:44,gap:20,backgroundColor:'#F5F7FB',borderTopLeftRadius:28,borderTopRightRadius:28},wrap:{flexDirection:'row',flexWrap:'wrap',gap:8},dateInput:{flexDirection:'row',justifyContent:'space-between',padding:16,marginTop:8,borderRadius:12,borderWidth:1,borderColor:'#CBD5E1',backgroundColor:'white'},primary:{padding:16,borderRadius:14,alignItems:'center',backgroundColor:'#15803D'},white:{color:'white',fontWeight:'700'},
+  headerRegButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#BBF7D0' },
+  headerRegText: { color: '#15803D', fontWeight: '700', fontSize: 12 },
+  noticeBox: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#DCFCE7', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#BBF7D0' },
+  noticeText: { color: '#15803D', fontWeight: '600', fontSize: 13, flex: 1 },
 });

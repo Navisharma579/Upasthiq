@@ -310,7 +310,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
               const data = await res.json();
               address = data.display_name;
             }
-          } catch (e) {
+          } catch {
             // ignore
           }
           const coords = {
@@ -607,6 +607,21 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
       setPunchNotice(`Regularization request ${decision === 'approve' ? 'approved' : 'rejected'}.`);
       fetchRegularizations();
       fetchRoster();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setRegActionBusy(null);
+    }
+  }
+
+  async function handleCancelRegularization(id: string) {
+    if (!window.confirm('Are you sure you want to withdraw this pending regularization request?')) return;
+    setRegActionBusy(id);
+    setError('');
+    try {
+      await api(`/attendance/regularize/${id}/cancel`, { method: 'POST' });
+      setPunchNotice('Attendance regularization request withdrawn.');
+      fetchRegularizations();
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -1443,6 +1458,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                         <th>Requested On</th>
                         <th>Status</th>
                         <th>Supervisor Note</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1474,11 +1490,26 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                             })}
                           </td>
                           <td>
-                            <span className={`badge badge-${r.status === 'approved' ? 'active' : r.status === 'pending' ? 'invited' : 'exited'}`}>
+                            <span className={`badge badge-${r.status === 'approved' ? 'active' : r.status === 'pending' ? 'invited' : r.status === 'cancelled' ? 'inactive' : 'exited'}`}>
                               <i></i>{r.status.toUpperCase()}
                             </span>
                           </td>
                           <td className="quiet-note">{r.decisionReason || '—'}</td>
+                          <td>
+                            {r.status === 'pending' ? (
+                              <button
+                                type="button"
+                                className="button button-secondary"
+                                style={{ padding: '4px 10px', fontSize: '12px', color: '#dc2626', borderColor: '#fca5a5' }}
+                                disabled={regActionBusy === r.id}
+                                onClick={() => handleCancelRegularization(r.id)}
+                              >
+                                <X size={14} /> Withdraw
+                              </button>
+                            ) : (
+                              <span className="quiet-note">—</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

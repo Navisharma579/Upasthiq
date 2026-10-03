@@ -15,6 +15,7 @@ export interface EmployeeInput {
   employeeCode: string; firstName: string; lastName: string; email: string;
   department: string; designation: string; employmentType: EmploymentType;
   joinedOn: string; status: EmployeeStatus; office: string; managerId?: string;
+  shiftId?: string;
   phone?: string;
   address?: string;
   emergencyContactName?: string;
@@ -30,7 +31,7 @@ export interface Dashboard {
   recentEmployees: Employee[]; departmentCounts: { name: string; count: number }[];
   recentActivity: AuditEvent[];
 }
-export interface Invitation { id: string; employeeId: string; email: string; role?: Role; status: 'pending' | 'accepted' | 'revoked'; expiresAt: string; activationUrl?: string; }
+export interface Invitation { id: string; employeeId: string; email: string; role?: Role; status: 'pending' | 'accepted' | 'revoked'; expiresAt: string; activationUrl?: string; previewUrl?: string; }
 export interface ApiErrorBody { code: string; message: string; details?: Record<string, string>; requestId: string; }
 
 export interface OfficeLocationInput {
@@ -202,7 +203,7 @@ export interface OfflineSyncResponse {
 }
 
 export type RegularizationType = 'missed_punch_in' | 'missed_punch_out' | 'geofence_exception' | 'on_duty';
-export type RegularizationStatus = 'pending' | 'approved' | 'rejected';
+export type RegularizationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 export interface AttendanceRegularizationInput {
   date: string;
@@ -277,6 +278,7 @@ export interface LeaveRequestInput {
   startDate: string;
   endDate: string;
   reason: string;
+  dayType?: 'full' | 'first_half' | 'second_half';
 }
 
 export interface LeaveRequest extends LeaveRequestInput {
@@ -296,6 +298,7 @@ export interface LeaveRequest extends LeaveRequestInput {
     firstName: string;
     lastName: string;
     department: string;
+    designation?: string;
   };
   leaveType?: {
     name: string;
@@ -312,6 +315,18 @@ export interface LeaveBalanceSummary {
   consumed: number;
   reserved: number;
   available: number;
+}
+
+export interface LeaveRosterItem {
+  employee: {
+    id: string;
+    employeeCode: string;
+    firstName: string;
+    lastName: string;
+    department: string;
+    designation?: string;
+  };
+  balances: LeaveBalanceSummary[];
 }
 
 export type PayrollStatus = 'draft' | 'calculating' | 'review' | 'approved' | 'finalized' | 'published';

@@ -1,8 +1,21 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { buildApp } from './app.js';
 import { emptyState, Store } from './store.js';
+
+// Automatically load .env file if present
+for (const envPath of [resolve('.env'), resolve('apps/api/.env'), resolve('../../.env')]) {
+  if (existsSync(envPath)) {
+    try {
+      process.loadEnvFile(envPath);
+      break;
+    } catch {
+      // ignore
+    }
+  }
+}
 
 const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
 // Runtime never seeds demonstration users. Synthetic fixtures are used only by tests.
@@ -30,7 +43,7 @@ const store = mongoUri ? await Store.openMongo(mongoUri, async () => emptyState(
 
 // Ensure default superadmin Admin12@gmail.com
 await store.transaction(async state => {
-  let admin = state.users.find(u => u.email === 'Admin12@gmail.com');
+  const admin = state.users.find(u => u.email === 'Admin12@gmail.com');
   const { hashPassword } = await import('./security.js');
   const passwordHash = await hashPassword('Admin@123');
   

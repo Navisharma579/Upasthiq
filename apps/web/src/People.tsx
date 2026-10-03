@@ -1,36 +1,43 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Check, ChevronLeft, ChevronRight, Mail, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
-import type { Employee, EmployeeInput, EmployeeStatus, EmploymentType, Invitation } from '@upasthiq/contracts';
+import type { Employee, EmployeeInput, EmployeeStatus, EmploymentType, Invitation, Shift } from '@upasthiq/contracts';
 import { api, ApiError, messageOf } from './api';
 import { Avatar, Badge, Drawer, Empty, ErrorNotice, Field, Loading, Person, SectionTitle } from './components';
 import { formatDate, humanize, validateEmployee } from './format';
 
-const blankEmployee: EmployeeInput = { employeeCode: '', firstName: '', lastName: '', email: '', department: '', designation: '', employmentType: 'full_time', joinedOn: '', status: 'active', office: '', phone: '', managerId: '' };
+const blankEmployee: EmployeeInput = { employeeCode: '', firstName: '', lastName: '', email: '', department: '', designation: '', employmentType: 'full_time', joinedOn: '', status: 'active', office: '', phone: '', managerId: '', shiftId: '' };
 const statuses: EmployeeStatus[] = ['invited', 'active', 'on_leave', 'suspended', 'exited'];
 const types: EmploymentType[] = ['full_time', 'part_time', 'contract', 'intern'];
 
-export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: Employee; close: () => void; saved: () => void; isOwner?: boolean }) {
+export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: Employee; close: () => void; saved: (actUrl?: string, prevUrl?: string) => void; isOwner?: boolean }) {
   const [currentEmp, setCurrentEmp] = useState<Employee | undefined>(employee);
   const [values, setValues] = useState<EmployeeInput>(employee ? {
     ...employee,
     phone: employee.phone || '',
     managerId: employee.managerId || '',
+    shiftId: employee.shiftId || '',
   } : blankEmployee);
   const [role, setRole] = useState<'employee' | 'hr' | 'manager'>(
-    employee?.role && employee.role !== 'owner' ? (employee.role as any) : 'employee'
+    employee?.role && employee.role !== 'owner' ? (employee.role as 'employee' | 'hr' | 'manager') : 'employee'
   );
   const [password, setPassword] = useState('');
+  const [sendInvite, setSendInvite] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [managerOptions, setManagerOptions] = useState<Employee[]>([]);
+  const [shiftOptions, setShiftOptions] = useState<Shift[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
     api<{ items: Employee[] }>('/employees?page=1&limit=100', { signal: controller.signal })
       .then(data => setManagerOptions(data.items))
       .catch(error => { if (error.name !== 'AbortError') setError(`Manager list unavailable: ${messageOf(error)}`); });
+
+    api<{ items: Shift[] }>('/shifts', { signal: controller.signal })
+      .then(data => setShiftOptions(data.items))
+      .catch(() => {});
 
     if (employee?.id) {
       api<{ employee: Employee }>(`/employees/${employee.id}`, { signal: controller.signal })
@@ -40,6 +47,7 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
             ...res.employee,
             phone: res.employee.phone || '',
             managerId: res.employee.managerId || '',
+            shiftId: res.employee.shiftId || '',
             // Retain any changes the user has already made to the inputs
             employeeCode: prev.employeeCode || res.employee.employeeCode,
             firstName: prev.firstName || res.employee.firstName,
@@ -49,7 +57,7 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
             designation: prev.designation || res.employee.designation,
           }));
           if (res.employee.role && res.employee.role !== 'owner') {
-            setRole(res.employee.role as any);
+            setRole(res.employee.role as 'employee' | 'hr' | 'manager');
           }
         })
         .catch(() => {});
@@ -93,10 +101,24 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
         ...(isOwner ? { role } : {}),
         ...(!employee && password.trim() ? { password: password.trim() } : {}),
       };
-      await api(employee ? `/employees/${employee.id}` : '/employees', {
+      const res = await api<{ employee: Employee }>(employee ? `/employees/${employee.id}` : '/employees', {
         method: employee ? 'PATCH' : 'POST',
         body: { ...payload, ...(employee ? { version: currentEmp?.version ?? employee.version } : {}) },
       });
+      if (!employee && sendInvite && !password.trim()) {
+        try {
+          const invRes = await api<{ invitation: Invitation; activationUrl?: string; previewUrl?: string }>('/invitations', {
+            method: 'POST',
+            body: { employeeId: res.employee.id, role },
+          });
+          const act = invRes.invitation?.activationUrl || invRes.activationUrl;
+          const prev = invRes.invitation?.previewUrl || invRes.previewUrl;
+          saved(act, prev);
+          return;
+        } catch (inviteErr) {
+          console.warn('Auto invitation failed:', inviteErr);
+        }
+      }
       saved();
     } catch (error) {
       setError(messageOf(error));
@@ -174,14 +196,24 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
               </select>
             </Field>
           </div>
-          <Field label="Reports to (optional)" error={errors.managerId}>
-            <select {...input('managerId')}>
-              <option value="">No reporting manager</option>
-              {managerOptions.filter(manager => manager.id !== employee?.id).map(manager => (
-                <option key={manager.id} value={manager.id}>{manager.firstName} {manager.lastName} · {manager.employeeCode}</option>
-              ))}
-            </select>
-          </Field>
+          <div className="form-grid">
+            <Field label="Reports to (optional)" error={errors.managerId}>
+              <select {...input('managerId')}>
+                <option value="">No reporting manager</option>
+                {managerOptions.filter(manager => manager.id !== employee?.id).map(manager => (
+                  <option key={manager.id} value={manager.id}>{manager.firstName} {manager.lastName} · {manager.employeeCode}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Assigned shift (optional)" error={errors.shiftId}>
+              <select {...input('shiftId')}>
+                <option value="">Default company shift</option>
+                {shiftOptions.map(shift => (
+                  <option key={shift.id} value={shift.id}>{shift.name} ({shift.startTime} – {shift.endTime})</option>
+                ))}
+              </select>
+            </Field>
+          </div>
 
           <div className="form-divider" />
           <h3>Portal Access & Role Assignment</h3>
@@ -189,7 +221,7 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
             <Field label="System Role" hint={isOwner ? "Super Admin can assign Sub-Admin, Manager or Employee role." : "Portal access role."}>
               <select
                 value={role}
-                onChange={e => setRole(e.target.value as any)}
+                onChange={e => setRole(e.target.value as 'employee' | 'hr' | 'manager')}
                 disabled={!isOwner}
               >
                 <option value="employee">Employee (Self-Service Only)</option>
@@ -198,17 +230,32 @@ export function EmployeeForm({ employee, close, saved, isOwner }: { employee?: E
               </select>
             </Field>
             {!employee && (
-              <Field label="Login Password (Optional)" error={errors.password} hint="Set password to activate login immediately (min 6 chars).">
-                <input
-                  type="password"
-                  minLength={6}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  placeholder="e.g. Pass@123"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                />
-              </Field>
+              <>
+                <Field label="Login Password (Optional)" error={errors.password} hint="Set password to activate login immediately (min 6 chars).">
+                  <input
+                    type="password"
+                    minLength={6}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    placeholder="e.g. Pass@123"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                  />
+                </Field>
+                {!password.trim() && (
+                  <div style={{ gridColumn: '1 / -1', marginTop: '6px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 500, color: 'var(--ink)' }}>
+                      <input
+                        type="checkbox"
+                        checked={sendInvite}
+                        onChange={e => setSendInvite(e.target.checked)}
+                        style={{ width: '16px', height: '16px', accentColor: 'var(--emerald)' }}
+                      />
+                      <span>Send portal invitation email to employee immediately</span>
+                    </label>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -240,8 +287,10 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [inviteRole, setInviteRole] = useState<'employee' | 'hr' | 'manager'>('employee');
   const [activationUrl, setActivationUrl] = useState('');
+  const [previewUrl, setPreviewUrl] = useState('');
   const [drawerNotice, setDrawerNotice] = useState('');
   const [drawerActivationUrl, setDrawerActivationUrl] = useState('');
+  const [drawerPreviewUrl, setDrawerPreviewUrl] = useState('');
   const [drawerError, setDrawerError] = useState('');
   const [copied, setCopied] = useState(false);
   const [roleChangeBusy, setRoleChangeBusy] = useState(false);
@@ -278,6 +327,7 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
     setDrawerError('');
     setDrawerNotice('');
     setDrawerActivationUrl('');
+    setDrawerPreviewUrl('');
     setCopied(false);
     setInviteRole('employee');
   }
@@ -287,17 +337,22 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
     setDrawerError('');
     setDrawerNotice('');
     setDrawerActivationUrl('');
+    setDrawerPreviewUrl('');
     setError('');
     try {
-      const result = await api<{invitation: Invitation}>('/invitations', {
+      const result = await api<{invitation: Invitation; activationUrl?: string; previewUrl?: string}>('/invitations', {
         method: 'POST',
         body: { employeeId: employee.id, role: inviteRole },
       });
-      const msg = `Invitation created for ${employee.firstName} (Portal Role: ${humanize(inviteRole)}).`;
+      const act = result.invitation?.activationUrl || result.activationUrl || '';
+      const prev = result.invitation?.previewUrl || result.previewUrl || '';
+      const msg = `Invitation sent for ${employee.firstName} (${humanize(inviteRole)}).`;
       setNotice(msg);
-      setActivationUrl(result.invitation.activationUrl || '');
+      setActivationUrl(act);
+      setPreviewUrl(prev);
       setDrawerNotice(msg);
-      setDrawerActivationUrl(result.invitation.activationUrl || '');
+      setDrawerActivationUrl(act);
+      setDrawerPreviewUrl(prev);
       setRevision(r => r + 1);
     } catch (error) {
       const msg = messageOf(error);
@@ -369,11 +424,13 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
     }
   }
 
-  function saved() {
+  function saved(actUrl?: string, prevUrl?: string) {
     const edited = editing !== 'new';
     setEditing(null);
     setSelected(null);
     setNotice(edited ? 'Employee details updated.' : 'Employee added to your workspace.');
+    if (actUrl) setActivationUrl(actUrl);
+    if (prevUrl) setPreviewUrl(prevUrl);
     setRevision(revision + 1);
   }
 
@@ -397,12 +454,24 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
             {notice}
             {activationUrl && (
               <>
-                <p className="quiet-note">Local development activation link. No email has been sent.</p>
-                <a href={activationUrl} target="_blank" rel="noreferrer">Open activation link</a>
+                <p className="quiet-note">Direct activation link (for manual sharing or testing):</p>
+                <div style={{display:'flex',gap:'8px',alignItems:'center',flexWrap:'wrap',marginTop:'4px'}}>
+                  <a href={activationUrl} target="_blank" rel="noreferrer" className="button button-primary" style={{fontSize:'12px',padding:'4px 10px'}}>
+                    Open activation link
+                  </a>
+                </div>
               </>
             )}
+            {previewUrl && (
+              <div style={{marginTop:'6px'}}>
+                <p className="quiet-note">Delivered email preview:</p>
+                <a href={previewUrl} target="_blank" rel="noreferrer" style={{color:'var(--primary)',fontWeight:600,fontSize:'13px'}}>
+                  View sent email &rarr;
+                </a>
+              </div>
+            )}
           </div>
-          <button aria-label="Dismiss notice" className="icon-button" onClick={() => { setNotice(''); setActivationUrl(''); }}>
+          <button aria-label="Dismiss notice" className="icon-button" onClick={() => { setNotice(''); setActivationUrl(''); setPreviewUrl(''); }}>
             <X size={16}/>
           </button>
         </div>
@@ -565,7 +634,7 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
                   <strong>{drawerNotice}</strong>
                   {drawerActivationUrl && (
                     <div style={{marginTop:'8px'}}>
-                      <p className="quiet-note" style={{margin:'0 0 6px 0'}}>Local development activation link:</p>
+                      <p className="quiet-note" style={{margin:'0 0 6px 0'}}>Direct activation link (for manual sharing or testing):</p>
                       <div style={{display:'flex',gap:'8px',alignItems:'center',flexWrap:'wrap'}}>
                         <a href={drawerActivationUrl} target="_blank" rel="noreferrer" className="button button-primary" style={{fontSize:'13px',padding:'6px 12px'}}>
                           Open activation link
@@ -585,8 +654,16 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
                       </div>
                     </div>
                   )}
+                  {drawerPreviewUrl && (
+                    <div style={{marginTop:'8px'}}>
+                      <p className="quiet-note" style={{margin:'0 0 6px 0'}}>Delivered email preview:</p>
+                      <a href={drawerPreviewUrl} target="_blank" rel="noreferrer" style={{color:'var(--primary)',fontWeight:600,fontSize:'13px'}}>
+                        View Sent Email (Preview) &rarr;
+                      </a>
+                    </div>
+                  )}
                 </div>
-                <button aria-label="Dismiss notice" className="icon-button" onClick={() => { setDrawerNotice(''); setDrawerActivationUrl(''); }}>
+                <button aria-label="Dismiss notice" className="icon-button" onClick={() => { setDrawerNotice(''); setDrawerActivationUrl(''); setDrawerPreviewUrl(''); }}>
                   <X size={16}/>
                 </button>
               </div>
@@ -627,7 +704,7 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
                   <span style={{ fontSize: '13px', fontWeight: 600 }}>Account Role:</span>
                   <select
                     value={inviteRole}
-                    onChange={e => setInviteRole(e.target.value as any)}
+                    onChange={e => setInviteRole(e.target.value as 'employee' | 'hr' | 'manager')}
                     style={{ padding: '6px 10px', borderRadius: '6px', fontSize: '13px', border: '1px solid var(--border)', background: 'var(--surface, #fff)' }}
                   >
                     <option value="employee">Employee (Self-Service Only)</option>

@@ -29,6 +29,14 @@ describe('native workspace authorization and forms', () => {
     const apply = screens.find(s => s.id === 'leaves')!.actions![0];
     expect(() => actionBody(apply, { leaveTypeId: 'annual', startDate: '2026-02-30', endDate: '2026-03-02', reason: 'Holiday' })).toThrow();
     expect(() => actionBody(apply, { leaveTypeId: 'annual', startDate: '2026-03-03', endDate: '2026-03-02', reason: 'Holiday' })).toThrow();
+    expect(() => actionBody(apply, { leaveTypeId: 'annual', startDate: '2026-03-02', endDate: '2026-03-03', dayType: 'first_half', reason: 'Doctor' })).toThrow('Half-day leaves can only be applied for a single calendar day.');
+    expect(actionBody(apply, { leaveTypeId: 'annual', startDate: '2026-03-02', endDate: '2026-03-02', dayType: 'first_half', reason: 'Doctor' })).toMatchObject({
+      leaveTypeId: 'annual',
+      startDate: '2026-03-02',
+      endDate: '2026-03-02',
+      dayType: 'first_half',
+      reason: 'Doctor',
+    });
     const calculate = screens.find(s => s.id === 'payroll')!.actions![0];
     expect(() => actionBody(calculate, { month: '13', year: '2026' })).toThrow();
     expect(actionBody(calculate, { month: '9', year: '2026' })).toEqual({ month: 9, year: 2026 });

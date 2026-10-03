@@ -1,16 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { View, FlatList, ActivityIndicator, Text } from 'react-native';
-import type { Session } from '@upasthiq/contracts';
-import { Button, Notice, Detail, palette, styles } from '../ui';
+import { View, ActivityIndicator, Text } from 'react-native';
+import type { CompanyHoliday, Session } from '@upasthiq/contracts';
+import { Notice, Detail, palette, styles } from '../ui';
 import { api } from '../api';
 
 interface HolidaysScreenProps {
-  session: Session;
-  onError: (e: unknown) => Promise<void>;
+  session?: Session;
+  onError?: (e: unknown) => Promise<void>;
 }
 
-export function HolidaysScreen({ session, onError }: HolidaysScreenProps) {
-  const [holidays, setHolidays] = useState<any[]>([]);
+export function HolidaysScreen({ session: _session, onError: _onError }: HolidaysScreenProps) {
+  const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -46,7 +46,8 @@ export function HolidaysScreen({ session, onError }: HolidaysScreenProps) {
             <Text style={styles.label}>{holiday.date}</Text>
             <Detail label="Name" value={holiday.name} />
             <Detail label="Type" value={holiday.type} />
-            {holiday.description ? <Detail label="Description" value={holiday.description} /> : null}
+            <Detail label="Day" value={holiday.dayOfWeek} />
+            {holiday.isFloating ? <Detail label="Note" value="Optional / Floating holiday" /> : null}
           </View>
         ))
       )}

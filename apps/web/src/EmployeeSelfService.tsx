@@ -3,7 +3,6 @@ import type { FormEvent } from 'react';
 import {
   Bell,
   Calendar,
-  CalendarCheck,
   Check,
   Clock,
   Download,
@@ -14,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   SunMedium,
+  Trash2,
   Upload,
   User,
   X,
@@ -34,7 +34,7 @@ import { formatDate, humanize } from './format';
 
 // ─── 1. My Shifts View ────────────────────────────────────────────────────────
 
-export function MyShiftsView({ session }: { session: Session }) {
+export function MyShiftsView({ session: _session }: { session?: Session }) {
   const [data, setData] = useState<{
     shift: Shift;
     weeklyOffs: string[];
@@ -484,28 +484,97 @@ export function MyRequestsView() {
 
 // ─── 5. Announcements View ──────────────────────────────────────────────────
 
-export function AnnouncementsView() {
+// ─── 5. Announcements View ──────────────────────────────────────────────────
+
+export function AnnouncementsView({ canManage }: { canManage?: boolean }) {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [priority, setPriority] = useState<'low' | 'normal' | 'high' | 'urgent'>('normal');
+  const [targetAudience, setTargetAudience] = useState<'all' | 'department' | 'location'>('all');
+  const [targetValue, setTargetValue] = useState('');
+  const [pinned, setPinned] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  useEffect(() => {
+  function loadAnnouncements() {
+    setLoading(true);
     api<{ items: Announcement[]; total: number }>('/announcements')
       .then(res => setAnnouncements(res.items))
       .catch(e => setError(messageOf(e)))
       .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    loadAnnouncements();
   }, []);
 
-  if (loading) return <Loading label="Loading announcements…" />;
-  if (error) return <ErrorNotice message={error} />;
+  async function handleCreate(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim() || !body.trim()) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api('/announcements', {
+        method: 'POST',
+        body: {
+          title: title.trim(),
+          body: body.trim(),
+          priority,
+          targetAudience,
+          targetValue: targetValue.trim() || undefined,
+          pinned,
+        },
+      });
+      setCreateOpen(false);
+      setTitle('');
+      setBody('');
+      setPriority('normal');
+      setTargetAudience('all');
+      setTargetValue('');
+      setPinned(false);
+      loadAnnouncements();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    if (!window.confirm('Are you sure you want to permanently delete this announcement?')) return;
+    setDeletingId(id);
+    try {
+      await api(`/announcements/${id}`, { method: 'DELETE' });
+      setAnnouncements(prev => prev.filter(a => a.id !== id));
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  if (loading && announcements.length === 0) return <Loading label="Loading announcements…" />;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      <SectionTitle
-        eyebrow="COMMUNICATIONS"
-        title="Company Announcements"
-        description="Official updates, company notices, and news from leadership and HR."
-      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <SectionTitle
+          eyebrow="COMMUNICATIONS"
+          title="Company Announcements"
+          description="Official updates, company notices, and news from leadership and HR."
+        />
+        {canManage && (
+          <button className="button button-primary" onClick={() => setCreateOpen(true)}>
+            <Plus size={16} /> Post Announcement
+          </button>
+        )}
+      </div>
+
+      {error && <ErrorNotice message={error} retry={loadAnnouncements} />}
 
       {announcements.length ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -519,12 +588,29 @@ export function AnnouncementsView() {
                         <Bell size={12} /> PINNED
                       </span>
                     )}
+                    <span className={`badge ${a.priority === 'urgent' || a.priority === 'high' ? 'badge-error' : a.priority === 'normal' ? 'badge-active' : 'badge-inactive'}`}>
+                      {humanize(a.priority)}
+                    </span>
                     <h3 style={{ margin: 0, fontSize: '17px' }}>{a.title}</h3>
                   </div>
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                     Posted by <strong>{a.createdByName}</strong> · {formatDate(a.createdAt)}
+                    {a.targetAudience !== 'all' && <span> · Target: {humanize(a.targetAudience)} ({a.targetValue || 'Specific'})</span>}
                   </div>
                 </div>
+
+                {canManage && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Delete announcement"
+                    disabled={deletingId === a.id}
+                    onClick={() => handleDelete(a.id)}
+                    style={{ color: '#dc2626' }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
               </div>
               <p style={{ marginTop: '14px', lineHeight: '1.6', whiteSpace: 'pre-line', color: 'var(--text-primary, #1e293b)' }}>
                 {a.body}
@@ -533,7 +619,92 @@ export function AnnouncementsView() {
           ))}
         </div>
       ) : (
-        <Empty title="No announcements" description="There are no company announcements published at this time." />
+        <Empty
+          title="No announcements"
+          description="There are no company announcements published at this time."
+          action={canManage ? <button className="button button-primary" onClick={() => setCreateOpen(true)}><Plus size={16} />Create first announcement</button> : undefined}
+        />
+      )}
+
+      {createOpen && (
+        <Drawer title="Post Company Announcement" subtitle="Broadcast a message to your workforce." close={() => setCreateOpen(false)}>
+          <form onSubmit={handleCreate}>
+            <div className="drawer-body">
+              <Field label="Announcement Title">
+                <input
+                  required
+                  placeholder="e.g. Annual Company Offsite 2026 Announcement"
+                  value={title}
+                  onChange={e => setTitle(e.target.value)}
+                  maxLength={200}
+                />
+              </Field>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <Field label="Priority Level">
+                  <select value={priority} onChange={e => setPriority(e.target.value as 'low' | 'normal' | 'high' | 'urgent')}>
+                    <option value="low">Low (FYI)</option>
+                    <option value="normal">Normal (Standard)</option>
+                    <option value="high">High (Important)</option>
+                    <option value="urgent">Urgent (Immediate Attention)</option>
+                  </select>
+                </Field>
+
+                <Field label="Target Audience">
+                  <select value={targetAudience} onChange={e => setTargetAudience(e.target.value as 'all' | 'department' | 'location')}>
+                    <option value="all">Entire Company</option>
+                    <option value="department">Specific Department</option>
+                    <option value="location">Specific Office Location</option>
+                  </select>
+                </Field>
+              </div>
+
+              {targetAudience !== 'all' && (
+                <Field label={targetAudience === 'department' ? 'Department Name' : 'Office Location Name'}>
+                  <input
+                    required
+                    placeholder={targetAudience === 'department' ? 'e.g. Engineering' : 'e.g. Bengaluru HQ'}
+                    value={targetValue}
+                    onChange={e => setTargetValue(e.target.value)}
+                    maxLength={120}
+                  />
+                </Field>
+              )}
+
+              <Field label="Announcement Body (Markdown & Multi-line supported)">
+                <textarea
+                  required
+                  rows={6}
+                  placeholder="Write your announcement details here…"
+                  value={body}
+                  onChange={e => setBody(e.target.value)}
+                  maxLength={10000}
+                />
+              </Field>
+
+              <div style={{ marginTop: '10px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={pinned}
+                    onChange={e => setPinned(e.target.checked)}
+                    style={{ width: '16px', height: '16px', accentColor: 'var(--primary)' }}
+                  />
+                  <span>Pin this announcement to top of notice board</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="drawer-footer">
+              <button type="button" className="button button-secondary" onClick={() => setCreateOpen(false)} disabled={saving}>
+                Cancel
+              </button>
+              <button type="submit" className="button button-primary" disabled={saving || !title.trim() || !body.trim()}>
+                {saving ? 'Publishing…' : 'Publish Announcement'} <Check size={16} />
+              </button>
+            </div>
+          </form>
+        </Drawer>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttendanceLiveState, AttendancePolicy } from '@upasthiq/contracts';
-import { availableWorkModes, durationLabel, locationInput, nextPunch } from './attendance';
+import { availableWorkModes, durationLabel, formatTimer, locationInput, nextPunch } from './attendance';
 
 describe('employee attendance controls', () => {
   it('never offers a punch without known server state or during an active break', () => {
@@ -23,5 +23,13 @@ describe('employee attendance controls', () => {
   it('formats elapsed time without showing negative totals', () => {
     expect(durationLabel(-5)).toBe('0h 00m');
     expect(durationLabel(7261)).toBe('2h 01m');
+  });
+  it('formats real-time timer in HH:MM:SS format', () => {
+    expect(formatTimer(0)).toBe('00:00:00');
+    expect(formatTimer(-10)).toBe('00:00:00');
+    expect(formatTimer(45)).toBe('00:00:45');
+    expect(formatTimer(65)).toBe('00:01:05');
+    expect(formatTimer(3665)).toBe('01:01:05');
+    expect(formatTimer(8 * 3600 + 30 * 60 + 15)).toBe('08:30:15');
   });
 });

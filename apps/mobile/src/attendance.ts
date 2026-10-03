@@ -5,6 +5,14 @@ export function durationLabel(seconds: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
 
+export function formatTimer(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(safe / 3600).toString().padStart(2, '0');
+  const m = Math.floor((safe % 3600) / 60).toString().padStart(2, '0');
+  const s = Math.floor(safe % 60).toString().padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
 export function availableWorkModes(policy: AttendancePolicy | null): WorkMode[] {
   return policy?.active ? policy.allowedModes.filter(mode => mode === 'office' || mode === 'remote' || mode === 'field') : [];
 }

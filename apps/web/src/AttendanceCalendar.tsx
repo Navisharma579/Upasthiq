@@ -1,19 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Eye,
   FileEdit,
-  Info,
-  MapPin,
-  Sparkles,
-  UserCheck,
-  XCircle,
 } from 'lucide-react';
 import type { CompanyHoliday, DailyAttendance, Session } from '@upasthiq/contracts';
-import { api, messageOf } from './api';
+import { api } from './api';
 import { formatDate } from './format';
 
 interface AttendanceCalendarProps {
@@ -34,12 +27,12 @@ interface DayData {
   status: 'present' | 'late' | 'half_day' | 'absent' | 'on_leave' | 'holiday' | 'weekend' | 'future';
 }
 
-export function AttendanceCalendar({ session, onRegularize, onInspect, isManager }: AttendanceCalendarProps) {
+export function AttendanceCalendar({ session, onRegularize, onInspect, isManager: _isManager }: AttendanceCalendarProps) {
   const [currentYear, setCurrentYear] = useState(2026);
   const [currentMonth, setCurrentMonth] = useState(9); // September (1-indexed)
   const [attendanceRecords, setAttendanceRecords] = useState<DailyAttendance[]>([]);
   const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [_loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayData | null>(null);
 
   const monthNames = [
@@ -123,7 +116,7 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
     // Check attendance
     const attendance = attendanceRecords.find(a => a.date === dateStr);
 
-    let status: DayData['status'] = 'future';
+    let status: DayData['status'];
     if (holiday) {
       status = 'holiday';
     } else if (attendance) {
@@ -168,7 +161,7 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
   const currentMonthDays = daysGrid.filter(d => d.isCurrentMonth);
   const presentCount = currentMonthDays.filter(d => d.status === 'present').length;
   const lateCount = currentMonthDays.filter(d => d.status === 'late').length;
-  const halfDayCount = currentMonthDays.filter(d => d.status === 'half_day').length;
+  const _halfDayCount = currentMonthDays.filter(d => d.status === 'half_day').length;
   const leaveCount = currentMonthDays.filter(d => d.status === 'on_leave').length;
   const absentCount = currentMonthDays.filter(d => d.status === 'absent' && d.dateStr <= todayStr).length;
   const holidaysCount = currentMonthDays.filter(d => d.status === 'holiday').length;

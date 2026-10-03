@@ -44,9 +44,23 @@ export const screens: ScreenSpec[] = [
   { id: 'admins', title: 'Sub admins', path: '/admins', roles: ['owner'], columns: ['name', 'email', 'role', 'active'], actions: [{ label: 'Create sub admin', path: '/admins', roles: ['owner'], fields: [field('name', 'Full name', { max: 160 }), field('email', 'Email', { kind: 'email' }), field('password', 'Password', { kind: 'password', min: 12, max: 128 })] }] },
   { id: 'team-attendance', title: 'Team attendance', path: '/attendance/history', roles: ['owner', 'hr', 'manager', 'auditor'], paged: true, columns: ['employee', 'date', 'status', 'firstPunchIn', 'lastPunchOut', 'totalWorkMinutes', 'breakMinutes', 'overtimeMinutes'] },
   { id: 'shifts', title: 'My shift', path: '/me/shifts', employee: true, columns: ['shift', 'weeklyOffs', 'workDaysPerWeek', 'upcomingSchedule'] },
-  { id: 'balances', title: 'Leave balances', path: '/leaves/balances', employee: true, collection: 'balances', columns: ['name', 'annualQuota', 'accrued', 'consumed', 'reserved', 'available'] },
+  { id: 'balances', title: 'Leave balances', path: '/leaves/balances', employee: true, collection: 'balances', columns: ['name', 'annualQuota', 'accrued', 'consumed', 'reserved', 'available'], actions: [
+    { label: 'Adjust employee balance', path: '/leaves/adjust', roles: admins, fields: [
+      field('employeeId', 'Employee', { lookup: '/employees' }),
+      field('leaveTypeId', 'Leave type', { lookup: '/leaves/types' }),
+      field('days', 'Number of days', { kind: 'number', min: 1, max: 60, default: '1' }),
+      field('type', 'Adjustment type', { choices: ['credit', 'debit'], default: 'credit' }),
+      reason,
+    ] },
+  ] },
   { id: 'leaves', title: 'Leave requests', path: '/leaves/requests', paged: true, columns: ['employee', 'leaveType', 'startDate', 'endDate', 'requestedDays', 'reason', 'status', 'decisionReason'], actions: [
-    { label: 'Apply for leave', path: '/leaves/apply', fields: [field('leaveTypeId', 'Leave type', { lookup: '/leaves/types' }), field('startDate', 'Start date (YYYY-MM-DD)', { kind: 'date' }), field('endDate', 'End date (YYYY-MM-DD)', { kind: 'date' }), reason], visible: (_r, s) => Boolean(s.user.employeeId) },
+    { label: 'Apply for leave', path: '/leaves/apply', fields: [
+      field('leaveTypeId', 'Leave type', { lookup: '/leaves/types' }),
+      field('startDate', 'Start date (YYYY-MM-DD)', { kind: 'date' }),
+      field('endDate', 'End date (YYYY-MM-DD)', { kind: 'date' }),
+      field('dayType', 'Duration', { choices: ['full', 'first_half', 'second_half'], default: 'full' }),
+      reason,
+    ], visible: (_r, s) => Boolean(s.user.employeeId) },
     { label: 'Cancel request', path: '/leaves/requests/:id/cancel', row: true, visible: (r,s) => r.employeeId === s.user.employeeId && ['pending', 'approved'].includes(String(r.status)), confirm: 'Cancel this leave request?' },
     { label: 'Review request', path: '/leaves/requests/:id/decide', roles: approvers, row: true, fields: decision, visible: (r,s) => r.status === 'pending' && r.employeeId !== s.user.employeeId },
   ] },
@@ -104,6 +118,7 @@ export function actionBody(action: ActionSpec, values: Row, row?: Row): Row {
     body[f.key] = f.kind === 'password' ? String(value) : text;
   }
   if (body.startDate && body.endDate && String(body.endDate) < String(body.startDate)) throw new Error('End date must be on or after start date.');
+  if (body.dayType && body.dayType !== 'full' && body.startDate !== body.endDate) throw new Error('Half-day leaves can only be applied for a single calendar day.');
   if (body.type === 'missed_punch_in' && !body.requestedIn) throw new Error('Enter the missing punch-in time.');
   if (body.type === 'missed_punch_out' && !body.requestedOut) throw new Error('Enter the missing punch-out time.');
   if (body.targetAudience && body.targetAudience !== 'all' && !body.targetValue) throw new Error('Enter the target department or office.');

@@ -2,6 +2,7 @@ import type { GeofenceVerificationResult, OfficeLocation } from '@upasthiq/contr
 
 /**
  * Haversine formula for spherical distance on Earth.
+ * Includes numerical clamping for floating point stability at extreme points.
  * Returns distance in meters.
  */
 export function calculateDistanceMeters(
@@ -23,8 +24,21 @@ export function calculateDistanceMeters(
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
 
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  // Clamp a to [0, 1] to prevent NaN from floating point overflow
+  const clampedA = Math.max(0, Math.min(1, a));
+  const c = 2 * Math.atan2(Math.sqrt(clampedA), Math.sqrt(1 - clampedA));
   return Math.round(EARTH_RADIUS_METERS * c * 10) / 10;
+}
+
+export function isValidCoordinate(lat: number, lon: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+  );
 }
 
 export function isInsideGeofence(
@@ -35,10 +49,8 @@ export function isInsideGeofence(
   radiusMeters: number
 ): boolean {
   if (
-    !Number.isFinite(userLat) ||
-    !Number.isFinite(userLon) ||
-    !Number.isFinite(targetLat) ||
-    !Number.isFinite(targetLon) ||
+    !isValidCoordinate(userLat, userLon) ||
+    !isValidCoordinate(targetLat, targetLon) ||
     !Number.isFinite(radiusMeters) ||
     radiusMeters <= 0
   ) {
@@ -61,29 +73,24 @@ export function evaluateGeofence(
   locations: OfficeLocation[],
   maxAccuracyMeters = 100
 ): GeofenceEvaluation {
-  if (
-    !Number.isFinite(userLat) ||
-    !Number.isFinite(userLon) ||
-    userLat < -90 ||
-    userLat > 90 ||
-    userLon < -180 ||
-    userLon > 180
-  ) {
+  if (!isValidCoordinate(userLat, userLon)) {
     return { result: 'LOCATION_UNAVAILABLE', distanceMeters: 0 };
   }
 
-  if (!locations.length) {
+  const activeLocations = locations.filter(loc => loc.active !== false);
+
+  if (!activeLocations.length) {
     return { result: 'VERIFIED_INSIDE', distanceMeters: 0 };
   }
 
-  if (accuracyMeters !== undefined && accuracyMeters > maxAccuracyMeters) {
+  if (accuracyMeters !== undefined && (accuracyMeters < 0 || accuracyMeters > maxAccuracyMeters)) {
     return { result: 'LOW_ACCURACY', distanceMeters: 0 };
   }
 
   let matchedOffice: OfficeLocation | undefined;
   let minDistance = Infinity;
 
-  for (const office of locations) {
+  for (const office of activeLocations) {
     const dist = calculateDistanceMeters(userLat, userLon, office.latitude, office.longitude);
     if (dist < minDistance) {
       minDistance = dist;
@@ -105,4 +112,11 @@ export function evaluateGeofence(
     result: 'VERIFIED_OUTSIDE',
     distanceMeters: Math.round(minDistance),
   };
+}
+
+export function formatDistance(meters: number): string {
+  if (meters < 1000) {
+    return `${Math.round(meters)}m`;
+  }
+  return `${(meters / 1000).toFixed(1)} km`;
 }

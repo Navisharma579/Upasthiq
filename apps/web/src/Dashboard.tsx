@@ -1,29 +1,23 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertCircle,
-  ArrowRight,
   ArrowUpRight,
   Bell,
   Building2,
   CalendarCheck,
   CalendarDays,
-  CheckCircle2,
   Clock,
   Clock3,
-  FileSpreadsheet,
   Mail,
   Plus,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
-  TrendingUp,
   UserCheck,
   Users,
   Wallet,
 } from 'lucide-react';
 import type { Dashboard as DashboardData, Session } from '@upasthiq/contracts';
 import { api, messageOf } from './api';
-import { ActivityList, ArrowLink, Badge, Empty, ErrorNotice, Loading, Person, SectionTitle } from './components';
+import { ActivityList, ArrowLink, Badge, Empty, ErrorNotice, Loading, Person } from './components';
 
 interface DashboardProps {
   session: Session;
@@ -37,7 +31,6 @@ export function Dashboard({ session, navigate, addEmployee }: DashboardProps) {
   const [attempt, setAttempt] = useState(0);
 
   const canManage = ['owner', 'hr'].includes(session.user.role);
-  const isOwner = session.user.role === 'owner';
 
   useEffect(() => {
     const controller = new AbortController();

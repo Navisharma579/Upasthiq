@@ -6,6 +6,12 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { payslipHtml } from './payslip';
+import { LeavesScreen } from './screens/LeavesScreen';
+import { PayrollScreen } from './screens/PayrollScreen';
+import { PeopleScreen } from './screens/PeopleScreen';
+import { HelpdeskScreen } from './screens/HelpdeskScreen';
+import { RegularizationScreen } from './screens/RegularizationScreen';
+import { HolidaysScreen } from './screens/HolidaysScreen';
 import { actionBody, visibleActions, visibleScreens, type ActionSpec, type Choice, type Row, type ScreenSpec } from './workspace';
 
 function label(key: string) { return key.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()); }
@@ -51,6 +57,29 @@ export function WorkspaceTools({ session, onError }: { session: Session; onError
     })}
     {!visibleScreens(session).some(s => s.title.toLowerCase().includes(search.trim().toLowerCase())) && <Text style={styles.muted}>No matching feature. Try a different word.</Text>}
   </View>;
+  if (selected === 'leaves' || selected === 'balances') {
+    return <LeavesScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'payslips' || selected === 'payroll') {
+    return <PayrollScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'people') {
+    return <PeopleScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'helpdesk') {
+    return <HelpdeskScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'regularizations') {
+    return <RegularizationScreen session={session} onError={onError} onBack={() => setSelected(null)} />;
+  }
+  if (selected === 'holidays') {
+    return (
+      <View style={styles.gap}>
+        <Button title="← All workspace features" onPress={() => setSelected(null)} />
+        <HolidaysScreen session={session} onError={onError} />
+      </View>
+    );
+  }
   return <View style={styles.gap}><Button title="← All workspace features" onPress={() => setSelected(null)} />
     <ResourceScreen key={`${session.company.id}:${session.user.id}:${screen.id}`} screen={screen} session={session} onError={onError} />
   </View>;

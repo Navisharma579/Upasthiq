@@ -20,7 +20,6 @@ import {
   User as UserIcon,
   Users,
   Wallet,
-  X,
 } from 'lucide-react';
 import type { AuditEvent, Company, Employee, Session } from '@upasthiq/contracts';
 import { api, messageOf, setCsrfToken } from './api';
@@ -84,6 +83,8 @@ export default function App() {
   const canViewActivity = ['owner', 'hr', 'auditor'].includes(effectiveRole);
   const isOwner = effectiveRole === 'owner';
 
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
   // Profile state
   const [myProfile, setMyProfile] = useState<Employee | null>(null);
   const [phoneInput, setPhoneInput] = useState('');
@@ -107,6 +108,28 @@ export default function App() {
   const [activityPage, setActivityPage] = useState(1);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState('');
+
+  // Guard: Never allow an employee view to linger on an admin-only tab
+  useEffect(() => {
+    if (effectiveRole === 'employee' && ['people', 'admins', 'approvals', 'settings'].includes(activeTab)) {
+      setActiveTab('overview');
+    }
+  }, [effectiveRole, activeTab]);
+
+  // Load pending approvals count for privileged users
+  useEffect(() => {
+    if (!session || !isPrivileged) return;
+    Promise.all([
+      api<{ items: { status: string }[] }>('/leaves/requests').catch(() => ({ items: [] })),
+      api<{ items: { status: string }[] }>('/attendance/regularize').catch(() => ({ items: [] })),
+    ])
+      .then(([leaves, reg]) => {
+        const pL = (leaves.items || []).filter(i => i.status === 'pending').length;
+        const pR = (reg.items || []).filter(i => i.status === 'pending').length;
+        setPendingApprovalsCount(pL + pR);
+      })
+      .catch(() => {});
+  }, [session, isPrivileged, activeTab]);
 
   function handleSession(newSession: Session) {
     setCsrfToken(newSession.csrfToken);
@@ -301,103 +324,117 @@ export default function App() {
 
         {/* Sidebar Navigation */}
         <nav className="sidebar-nav">
-          <div className="sidebar-group-title">CORE ESS</div>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('overview'); setSidebarOpen(false); }}
-          >
-            <LayoutDashboard size={18} />
-            <span>Dashboard</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'attendance' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('attendance'); setSidebarOpen(false); }}
-          >
-            <Clock size={18} />
-            <span>Attendance & Clock</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'leaves' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('leaves'); setSidebarOpen(false); }}
-          >
-            <Calendar size={18} />
-            <span>Leaves & Holidays</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'payroll' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('payroll'); setSidebarOpen(false); }}
-          >
-            <Wallet size={18} />
-            <span>Payroll & Tax</span>
-          </button>
-
-          <div className="sidebar-group-title">WORKPLACE & OPS</div>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'shifts' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('shifts'); setSidebarOpen(false); }}
-          >
-            <Clock size={18} />
-            <span>My Shifts</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'requests' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('requests'); setSidebarOpen(false); }}
-          >
-            <CalendarCheck size={18} />
-            <span>My Requests</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'documents' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('documents'); setSidebarOpen(false); }}
-          >
-            <FileText size={18} />
-            <span>My Documents</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'announcements' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('announcements'); setSidebarOpen(false); }}
-          >
-            <Bell size={18} />
-            <span>Notice Board</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'helpdesk' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('helpdesk'); setSidebarOpen(false); }}
-          >
-            <LifeBuoy size={18} />
-            <span>Helpdesk & Queries</span>
-          </button>
-
-          {/* Administration Section (visible if Privileged and viewMode !== 'employee') */}
-          {isPrivileged && viewMode !== 'employee' && (
+          {effectiveRole === 'employee' ? (
+            /* ── EMPLOYEE SELF-SERVICE NAVIGATION (Strictly Personal) ── */
             <>
-              <div className="sidebar-group-title">ADMINISTRATION</div>
+              <div className="sidebar-group-title">MY WORKSPACE (ESS)</div>
 
               <button
                 type="button"
-                className={`sidebar-nav-item ${activeTab === 'approvals' ? 'active' : ''}`}
-                onClick={() => { setActiveTab('approvals'); setSidebarOpen(false); }}
+                className={`sidebar-nav-item ${activeTab === 'overview' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('overview'); setSidebarOpen(false); }}
+              >
+                <LayoutDashboard size={18} />
+                <span>My Dashboard</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'attendance' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('attendance'); setSidebarOpen(false); }}
+              >
+                <Clock size={18} />
+                <span>Attendance & Clock</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'leaves' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('leaves'); setSidebarOpen(false); }}
+              >
+                <Calendar size={18} />
+                <span>Leaves & Holidays</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'shifts' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('shifts'); setSidebarOpen(false); }}
+              >
+                <Clock size={18} />
+                <span>My Shifts</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'payroll' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('payroll'); setSidebarOpen(false); }}
+              >
+                <Wallet size={18} />
+                <span>My Payslips & Tax</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'requests' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('requests'); setSidebarOpen(false); }}
               >
                 <CalendarCheck size={18} />
-                <span>Approvals Hub</span>
+                <span>My Requests</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'documents' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('documents'); setSidebarOpen(false); }}
+              >
+                <FileText size={18} />
+                <span>My Documents</span>
+              </button>
+
+              <div className="sidebar-group-title">COMMUNICATION & SUPPORT</div>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'announcements' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('announcements'); setSidebarOpen(false); }}
+              >
+                <Bell size={18} />
+                <span>Notice Board</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'helpdesk' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('helpdesk'); setSidebarOpen(false); }}
+              >
+                <LifeBuoy size={18} />
+                <span>Helpdesk & Queries</span>
+              </button>
+
+              <div className="sidebar-group-title">MY ACCOUNT</div>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('profile'); setSidebarOpen(false); }}
+              >
+                <UserIcon size={18} />
+                <span>Profile & Security</span>
+              </button>
+            </>
+          ) : (
+            /* ── ADMIN & MANAGEMENT WORKSPACE NAVIGATION (Full Company Management) ── */
+            <>
+              <div className="sidebar-group-title">MANAGEMENT & OPS</div>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'overview' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('overview'); setSidebarOpen(false); }}
+              >
+                <LayoutDashboard size={18} />
+                <span>Overview Dashboard</span>
               </button>
 
               <button
@@ -409,6 +446,80 @@ export default function App() {
                 <span>People & Directory</span>
               </button>
 
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'approvals' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('approvals'); setSidebarOpen(false); }}
+              >
+                <CalendarCheck size={18} />
+                <span>Approvals Hub</span>
+                {pendingApprovalsCount > 0 && (
+                  <span className="count-pill" style={{ background: '#fee2e2', color: '#dc2626', marginLeft: 'auto', fontWeight: 700, fontSize: '11px', padding: '2px 7px' }}>
+                    {pendingApprovalsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'attendance' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('attendance'); setSidebarOpen(false); }}
+              >
+                <Clock size={18} />
+                <span>Team Attendance & Roster</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'shifts' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('shifts'); setSidebarOpen(false); }}
+              >
+                <Clock size={18} />
+                <span>Shift Management</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'leaves' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('leaves'); setSidebarOpen(false); }}
+              >
+                <Calendar size={18} />
+                <span>Leave Management</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'payroll' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('payroll'); setSidebarOpen(false); }}
+              >
+                <Wallet size={18} />
+                <span>Payroll Processing</span>
+              </button>
+
+              <div className="sidebar-group-title">COMMUNICATION & TICKETS</div>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'announcements' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('announcements'); setSidebarOpen(false); }}
+              >
+                <Bell size={18} />
+                <span>Announcements (HR)</span>
+              </button>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'helpdesk' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('helpdesk'); setSidebarOpen(false); }}
+              >
+                <LifeBuoy size={18} />
+                <span>Helpdesk Tickets</span>
+              </button>
+
+              {(isOwner || canViewActivity) && (
+                <div className="sidebar-group-title">GOVERNANCE & SYSTEM</div>
+              )}
+
               {isOwner && (
                 <button
                   type="button"
@@ -417,6 +528,17 @@ export default function App() {
                 >
                   <ShieldCheck size={18} />
                   <span>Sub Admins</span>
+                </button>
+              )}
+
+              {isOwner && (
+                <button
+                  type="button"
+                  className={`sidebar-nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+                  onClick={() => { setActiveTab('settings'); setSidebarOpen(false); }}
+                >
+                  <Settings size={18} />
+                  <span>Company Settings</span>
                 </button>
               )}
 
@@ -430,28 +552,19 @@ export default function App() {
                   <span>Activity & Audit</span>
                 </button>
               )}
+
+              <div className="sidebar-group-title">MY ACCOUNT</div>
+
+              <button
+                type="button"
+                className={`sidebar-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('profile'); setSidebarOpen(false); }}
+              >
+                <UserIcon size={18} />
+                <span>Admin Profile</span>
+              </button>
             </>
           )}
-
-          <div className="sidebar-group-title">ACCOUNT</div>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('profile'); setSidebarOpen(false); }}
-          >
-            <UserIcon size={18} />
-            <span>Personal Profile</span>
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('settings'); setSidebarOpen(false); }}
-          >
-            <Settings size={18} />
-            <span>Settings</span>
-          </button>
         </nav>
 
         {/* Sidebar Footer User Card */}
@@ -570,7 +683,7 @@ export default function App() {
           )}
 
           {activeTab === 'leaves' && (
-            <Leaves session={session} />
+            <Leaves session={session} effectiveRole={effectiveRole} />
           )}
 
           {activeTab === 'holidays' && (
@@ -578,7 +691,7 @@ export default function App() {
           )}
 
           {activeTab === 'payroll' && (
-            <Payroll session={session} />
+            <Payroll session={session} effectiveRole={effectiveRole} />
           )}
 
           {activeTab === 'documents' && (
@@ -594,7 +707,7 @@ export default function App() {
           )}
 
           {activeTab === 'announcements' && (
-            <AnnouncementsView />
+            <AnnouncementsView canManage={canManage} />
           )}
 
           {activeTab === 'helpdesk' && (

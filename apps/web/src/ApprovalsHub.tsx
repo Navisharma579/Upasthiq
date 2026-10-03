@@ -1,17 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertCircle,
   Calendar,
   Check,
   CheckCircle2,
   Clock,
-  Filter,
   LifeBuoy,
   MessageSquare,
   RefreshCw,
   Search,
-  ShieldCheck,
-  User,
   X,
 } from 'lucide-react';
 import type {
@@ -22,13 +18,13 @@ import type {
 } from '@upasthiq/contracts';
 import { api, messageOf } from './api';
 import { Drawer, Empty, ErrorNotice, Loading, SectionTitle } from './components';
-import { formatDate, formatTime, humanize } from './format';
+import { formatDate, humanize } from './format';
 
 interface ApprovalsHubProps {
   session: Session;
 }
 
-export function ApprovalsHub({ session }: ApprovalsHubProps) {
+export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
   const [activeTab, setActiveTab] = useState<'leaves' | 'regularizations' | 'tickets'>('leaves');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -663,7 +659,7 @@ export function ApprovalsHub({ session }: ApprovalsHubProps) {
               <label style={{ fontSize: '13px', fontWeight: 600, display: 'block', marginBottom: '6px' }}>Update Status</label>
               <select
                 value={ticketStatusUpdate}
-                onChange={e => setTicketStatusUpdate(e.target.value as any)}
+                onChange={e => setTicketStatusUpdate(e.target.value as 'in_progress' | 'resolved' | 'closed')}
                 style={{ width: '100%', padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px' }}
               >
                 <option value="in_progress">In Progress (Investigating)</option>

@@ -94,6 +94,11 @@ export class StoreConflictError extends Error {
   constructor() { super('Another device updated the workspace. Refresh and try again.'); }
 }
 interface StateDocument { _id: string; state: State; revision?: number }
+export class MemoryStore {
+  constructor(state: State = emptyState()) {
+    return new Store(state);
+  }
+}
 export class Store {
   private tail: Promise<void> = Promise.resolve();
   private lock?: FileHandle;

@@ -4,14 +4,12 @@ import {
   ArrowUpRight,
   Building2,
   CheckCircle2,
-  Download,
   FileSpreadsheet,
   FileText,
   Lock,
   Percent,
   Printer,
   RefreshCw,
-  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
@@ -26,14 +24,15 @@ import { TaxDeclaration } from './TaxDeclaration';
 
 interface PayrollProps {
   session: Session;
+  effectiveRole?: string;
 }
 
-export function Payroll({ session }: PayrollProps) {
-  const role = session.user.role;
-  const isPayrollAdmin = ['owner', 'hr', 'payroll_admin'].includes(role);
+export function Payroll({ session, effectiveRole }: PayrollProps) {
+  const currentRole = effectiveRole ?? session.user.role;
+  const isPayrollAdmin = ['owner', 'hr', 'payroll_admin'].includes(currentRole);
 
   const [subTab, setSubTab] = useState<'payslips' | 'structure' | 'tax' | 'operations'>(
-    'payslips'
+    isPayrollAdmin ? 'operations' : 'payslips'
   );
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [payslips, setPayslips] = useState<Payslip[]>([]);
