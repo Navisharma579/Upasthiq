@@ -197,5 +197,61 @@ describe('Attendance Regularization and Shift Engine', () => {
     expect(updateEmpRes.statusCode).toBe(200);
     const updatedEmp = updateEmpRes.json().employee;
     expect(updatedEmp.shiftId).toBe(eveningShift.id);
+
+    // 9. Regularization Quota, Attachment, and Bulk Approval Verification
+    const listQuotaRes = await app.inject({
+      method: 'GET',
+      url: '/v1/attendance/regularize',
+      headers: {
+        cookie: empCookieHeader,
+        origin: webOrigin,
+      },
+    });
+    expect(listQuotaRes.statusCode).toBe(200);
+    const listBody = listQuotaRes.json();
+    expect(listBody.quota).toBeDefined();
+    expect(listBody.quota.maxAllowedPerMonth).toBe(3);
+    expect(listBody.quota.usedThisMonth).toBeGreaterThanOrEqual(1);
+
+    // Submit request with attachment
+    const regWithAttachmentRes = await app.inject({
+      method: 'POST',
+      url: '/v1/attendance/regularize',
+      headers: {
+        cookie: empCookieHeader,
+        origin: webOrigin,
+        'x-csrf-token': empCsrf,
+      },
+      payload: {
+        date: '2026-10-07',
+        type: 'on_duty',
+        requestedIn: '10:00',
+        requestedOut: '19:00',
+        reason: 'Client meeting at Gurugram with gate pass',
+        attachmentUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      },
+    });
+    expect(regWithAttachmentRes.statusCode).toBe(201);
+    const regWithAtt = regWithAttachmentRes.json().regularization;
+    expect(regWithAtt.attachmentUrl).toBeDefined();
+
+    // Test bulk-decide with Admin
+    const bulkDecideRes = await app.inject({
+      method: 'POST',
+      url: '/v1/attendance/regularize/bulk-decide',
+      headers: {
+        cookie: adminCookieHeader,
+        origin: webOrigin,
+        'x-csrf-token': adminCsrf,
+      },
+      payload: {
+        ids: [regWithAtt.id],
+        decision: 'approve',
+        reason: 'Bulk approved by Admin with document verification',
+      },
+    });
+    expect(bulkDecideRes.statusCode).toBe(200);
+    expect(bulkDecideRes.json().ok).toBe(true);
+    expect(bulkDecideRes.json().decidedCount).toBe(1);
   });
 });

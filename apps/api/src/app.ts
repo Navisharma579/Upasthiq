@@ -147,11 +147,12 @@ const employeeSchema = z.object({
   bankName: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(100).optional()),
   panNumber: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().toUpperCase().max(20).optional()),
   uanNumber: z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v === null ? undefined : v), z.string().trim().max(20).optional()),
+  monthlySalary: z.preprocess(v => (v === '' || v === null ? undefined : typeof v === 'string' ? Number(v) : v), z.number().min(0).max(100_000_000).optional()),
   hasAccount: z.boolean().optional(), invitationPending: z.boolean().optional(),
   role: z.enum(['owner', 'hr', 'manager', 'employee']).optional(),
   password: z.string().min(6).max(128).optional(),
 });
-const pagination = { page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(100).default(50) };
+const pagination = { page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(500).default(50) };
 const optionalText = z.string().trim().max(100).optional().transform(val => val || undefined);
 const optionalEnum = <T extends readonly [string, ...string[]]>(values: T) =>
   z.preprocess(val => (val === '' ? undefined : val), z.enum(values).optional());
@@ -254,6 +255,8 @@ const attendancePolicySchema = z.object({
   maxAccuracyMeters: z.number().int().min(5).max(1000).optional(),
   maxStaleSeconds: z.number().int().min(5).max(3600).optional(),
   paidBreakMinutes: z.number().int().min(0).max(120).optional(),
+  maxMonthlyRegularizations: z.number().int().min(1).max(31).optional(),
+  maxPastDaysAllowed: z.number().int().min(1).max(30).optional(),
 });
 
 const offlinePunchSchema = z.object({
@@ -278,9 +281,16 @@ const regularizeSchema = z.object({
   requestedIn: timeFormat.optional(),
   requestedOut: timeFormat.optional(),
   reason: label(250),
+  attachmentUrl: z.string().max(2000000).optional(),
 });
 
 const decideRegularizeSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  reason: label(250).optional(),
+});
+
+const bulkDecideRegularizeSchema = z.object({
+  ids: z.array(identifier).min(1).max(50),
   decision: z.enum(['approve', 'reject']),
   reason: label(250).optional(),
 });
@@ -313,6 +323,11 @@ const calculatePayrollSchema = z.object({
 
 const finalizePayrollSchema = z.object({
   periodId: identifier,
+});
+
+const unlockPayrollSchema = z.object({
+  periodId: identifier,
+  reason: label(250).optional(),
 });
 
 export class ApiError extends Error {
@@ -415,7 +430,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'GET /v1/me/tax-declarations', 'PATCH /v1/me/tax-declarations',
         'GET /v1/dashboard',
         'GET /v1/locations', 'GET /v1/shifts', 'GET /v1/holidays',
-        'GET /v1/attendance/live', 'GET /v1/attendance/today', 'GET /v1/attendance/history', 'GET /v1/attendance/policy',
+        'GET /v1/attendance/live', 'GET /v1/attendance/today', 'GET /v1/attendance/history', 'GET /v1/attendance/report', 'GET /v1/attendance/policy',
         'GET /v1/attendance/:date', 'GET /v1/attendance/detail/:employeeId/:date',
         'POST /v1/attendance/punch-in', 'POST /v1/attendance/punch-out', 'POST /v1/attendance/punch', 'POST /v1/attendance/kiosk-punch',
         'POST /v1/attendance/break/start', 'POST /v1/attendance/break/end',
@@ -637,8 +652,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const shift = getEmployeeShift(state, companyId, employeeId);
     const company = state.companies.find(c => c.id === companyId);
     const tz = company?.timezone || DEFAULT_TIMEZONE;
-    const openSession = state.workSessions.find(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
-    const todayStr = targetDate ?? openSession?.date ?? getTodayDateInTimezone(currentTimeMs, tz);
+    const todayDefault = getTodayDateInTimezone(currentTimeMs, tz);
+    const activeSessions = (state.workSessions || []).filter(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
+    const openSession = activeSessions.find(ws => ws.date === todayDefault) ||
+      activeSessions.slice().reverse().find(ws => (currentTimeMs - Date.parse(ws.inTime)) < 24 * 60 * 60 * 1000) ||
+      activeSessions[activeSessions.length - 1];
+    const todayStr = targetDate ?? (openSession && (currentTimeMs - Date.parse(openSession.inTime)) < 24 * 60 * 60 * 1000 ? openSession.date : todayDefault);
     const daySessions = new Set(state.workSessions.filter(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.date === todayStr).map(ws => ws.id));
     const punches = state.punches
       .filter(p => p.companyId === companyId && p.employeeId === employeeId && (p.workSessionId ? daySessions.has(p.workSessionId) : getTodayDateInTimezone(Date.parse(p.timestamp), tz) === todayStr))
@@ -694,8 +713,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       totalBreakSeconds += Math.max(0, (currentTimeMs - activeBreakStart) / 1000);
     }
 
-    const activeWorkSession = state.workSessions?.find(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
-    const activeBreakSession = state.breakSessions?.find(bs => bs.companyId === companyId && bs.employeeId === employeeId && bs.status === 'active');
+    const activeWorkSession = openSession;
+    const activeBreakSession = state.breakSessions?.slice().reverse().find(bs => bs.companyId === companyId && bs.employeeId === employeeId && bs.status === 'active');
 
     return {
       state: currentState,
@@ -2039,6 +2058,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const todayStr = getTodayDateInTimezone(Date.parse(punchTimestamp), tz);
     const workSessionId = randomUUID();
 
+    // Auto-close any previous dangling active sessions for this employee
+    for (const ws of state.workSessions) {
+      if (ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active') {
+        ws.status = 'completed';
+        ws.updatedAt = punchTimestamp;
+      }
+    }
+
     const session: WorkSession = {
       id: workSessionId,
       companyId: actor.membership.companyId,
@@ -2110,7 +2137,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       throw new ApiError(400, 'NOT_CLOCKED_IN', 'You are not currently clocked in.');
     }
 
-    const activeSession = state.workSessions.find(ws => ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active');
+    const activeSession = state.workSessions.slice().reverse().find(ws => ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active');
     const policy = state.attendancePolicies.find(p => p.companyId === actor.membership.companyId && p.active);
     const isGeofenceEnforced = policy?.geofenceEnforced ?? true;
     const activeLocations = state.locations.filter(l => l.companyId === actor.membership.companyId && l.active);
@@ -2221,7 +2248,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       throw new ApiError(400, 'NOT_CLOCKED_IN', 'You must clock in before starting a break.');
     }
 
-    const activeSession = state.workSessions.find(ws => ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active');
+    const activeSession = state.workSessions.slice().reverse().find(ws => ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active');
     const punchTimestamp = now();
     const isPaid = body.isPaid ?? (body.breakType === 'tea');
 
@@ -2739,6 +2766,109 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  app.get('/v1/attendance/report', async request => {
+    const query = z.object({
+      employeeId: identifier.optional(),
+      department: optionalText,
+      from: date.optional(),
+      to: date.optional(),
+    }).parse(request.query);
+    if (query.from && query.to && query.from > query.to) throw new ApiError(400, 'INVALID_DATE_RANGE', 'Start date must be on or before end date.');
+
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      const visible = visibleEmployees(state, actor);
+      const allowedIds = new Set(visible.map(e => e.id));
+
+      if (query.employeeId && !allowedIds.has(query.employeeId)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'You do not have permission to view attendance report for this employee.');
+      }
+
+      let filteredEmployees = visible;
+      if (query.employeeId) {
+        filteredEmployees = filteredEmployees.filter(e => e.id === query.employeeId);
+      }
+      if (query.department) {
+        filteredEmployees = filteredEmployees.filter(e => (e.department || '').toLowerCase() === (query.department || '').toLowerCase());
+      }
+
+      const targetIds = filteredEmployees.map(e => e.id);
+
+      for (const work of state.workSessions.filter(ws => ws.companyId === actor.membership.companyId && targetIds.includes(ws.employeeId) && ws.status === 'active')) {
+        const locked = state.payrollPeriods.some(p => p.companyId === work.companyId && ['finalized', 'published'].includes(p.status) && work.date >= p.startDate && work.date <= p.endDate);
+        const corrected = state.regularizations.some(r => r.companyId === work.companyId && r.employeeId === work.employeeId && r.date === work.date && r.status === 'approved');
+        if (!locked && !corrected) recalculateDailyAttendance(state, work.companyId, work.employeeId, clock(), work.date);
+      }
+
+      const records = state.dailyAttendance.filter(d =>
+        d.companyId === actor.membership.companyId &&
+        targetIds.includes(d.employeeId) &&
+        (!query.from || d.date >= query.from) &&
+        (!query.to || d.date <= query.to)
+      ).sort((a, b) => b.date.localeCompare(a.date));
+
+      const employeeReports = filteredEmployees.map(emp => {
+        const empRecords = records.filter(r => r.employeeId === emp.id);
+        const present = empRecords.filter(d => d.status === 'present').length;
+        const late = empRecords.filter(d => d.status === 'late').length;
+        const halfDay = empRecords.filter(d => d.status === 'half_day').length;
+        const absent = empRecords.filter(d => d.status === 'absent').length;
+        const onLeave = empRecords.filter(d => d.status === 'on_leave').length;
+        const totalWorkMinutes = empRecords.reduce((sum, d) => sum + d.totalWorkMinutes, 0);
+        const payableMinutes = empRecords.reduce((sum, d) => sum + d.payableMinutes, 0);
+        const overtimeMinutes = empRecords.reduce((sum, d) => sum + (d.overtimeMinutes ?? 0), 0);
+        const totalDays = empRecords.length;
+        const effectivePresent = present + late + halfDay * 0.5;
+        const attendancePercentage = totalDays > 0 ? Math.min(100, Math.round((effectivePresent / totalDays) * 100)) : 0;
+        const avgDailyMinutes = totalDays > 0 ? Math.round(totalWorkMinutes / totalDays) : 0;
+
+        return {
+          employee: employeeDto(state, emp, actor),
+          totalDays,
+          present,
+          late,
+          halfDay,
+          absent,
+          onLeave,
+          totalWorkMinutes,
+          payableMinutes,
+          overtimeMinutes,
+          avgDailyMinutes,
+          attendancePercentage,
+          records: empRecords,
+        };
+      });
+
+      const totalWorkMinutes = records.reduce((sum, d) => sum + d.totalWorkMinutes, 0);
+      const totalPayableMinutes = records.reduce((sum, d) => sum + d.payableMinutes, 0);
+      const totalDays = records.length;
+      const totalPresent = records.filter(d => d.status === 'present').length;
+      const totalLate = records.filter(d => d.status === 'late').length;
+      const totalHalfDay = records.filter(d => d.status === 'half_day').length;
+      const totalAbsent = records.filter(d => d.status === 'absent').length;
+      const totalOnLeave = records.filter(d => d.status === 'on_leave').length;
+      const overallRate = totalDays > 0 ? Math.min(100, Math.round(((totalPresent + totalLate + totalHalfDay * 0.5) / totalDays) * 100)) : 0;
+
+      return {
+        from: query.from,
+        to: query.to,
+        summary: {
+          totalEmployees: filteredEmployees.length,
+          totalRecords: totalDays,
+          present: totalPresent,
+          late: totalLate,
+          halfDay: totalHalfDay,
+          absent: totalAbsent,
+          onLeave: totalOnLeave,
+          totalWorkMinutes,
+          totalPayableMinutes,
+          overallAttendanceRate: overallRate,
+        },
+        items: employeeReports,
+      };
+    });
+  });
+
   // --- OFFLINE ATTENDANCE SYNC ---
   app.post('/v1/attendance/sync-offline', async request => {
     const body = syncOfflineBatchSchema.parse(request.body);
@@ -2847,6 +2977,37 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const lockedPeriod = state.payrollPeriods.find(p => p.companyId === actor.membership.companyId && p.month === targetMonth && p.year === targetYear && p.status === 'finalized');
       if (lockedPeriod) throw new ApiError(403, 'PAYROLL_PERIOD_LOCKED', 'Attendance for this month has been locked by finalized payroll.');
 
+      // Dynamic Company Policy Settings
+      const policy = state.attendancePolicies.find(p => p.companyId === actor.membership.companyId);
+      const MAX_PAST_DAYS = policy?.maxPastDaysAllowed ?? 7;
+      const MAX_MONTHLY_REGULARIZATIONS = policy?.maxMonthlyRegularizations ?? 3;
+
+      // Date Window Check
+      if (!options.demoMode) {
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const reqDate = new Date(body.date + 'T00:00:00Z');
+        const todayDate = new Date(todayStr + 'T00:00:00Z');
+        const diffDays = Math.round((todayDate.getTime() - reqDate.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays > MAX_PAST_DAYS) {
+          throw new ApiError(400, 'REGULARIZATION_EXPIRED', `Regularization requests can only be submitted within ${MAX_PAST_DAYS} days of the occurrence.`);
+        }
+        if (diffDays < -1) {
+          throw new ApiError(400, 'INVALID_DATE', 'Regularization cannot be submitted for future dates (except 1 day in advance for outdoor duty).');
+        }
+      }
+
+      // Monthly Quota Check
+      const monthPrefix = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+      const activeMonthlyRequests = state.regularizations.filter(r =>
+        r.companyId === actor.membership.companyId &&
+        r.employeeId === employeeId &&
+        r.date.startsWith(monthPrefix) &&
+        (r.status === 'pending' || r.status === 'approved')
+      );
+      if (activeMonthlyRequests.length >= MAX_MONTHLY_REGULARIZATIONS) {
+        throw new ApiError(400, 'MONTHLY_QUOTA_EXCEEDED', `Monthly regularization quota (${MAX_MONTHLY_REGULARIZATIONS}/${MAX_MONTHLY_REGULARIZATIONS}) exceeded for ${monthPrefix}. Please contact HR.`);
+      }
+
       // Duplicate check
       const duplicate = state.regularizations.find(r => r.companyId === actor.membership.companyId && r.employeeId === employeeId && r.date === body.date && r.status === 'pending');
       if (duplicate) throw new ApiError(409, 'DUPLICATE_REGULARIZATION', 'A regularization request is already pending for this date.');
@@ -2860,6 +3021,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         requestedIn: body.requestedIn,
         requestedOut: body.requestedOut,
         reason: body.reason,
+        attachmentUrl: body.attachmentUrl,
         status: 'pending',
         createdAt: now(),
         updatedAt: now(),
@@ -2909,6 +3071,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         createdAt: now(),
       });
 
+      // Queue Email Notification to Manager
+      const mgrEmp = mgrEmpId ? state.employees.find(e => e.id === mgrEmpId && e.companyId === actor.membership.companyId) : undefined;
+      state.outbox.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        channel: 'email',
+        recipient: mgrEmp?.email || 'hr@demo.upasthiq.test',
+        template: 'regularization_requested',
+        payload: {
+          requestId: reg.id,
+          date: body.date,
+          employeeName: actor.user.name,
+          reason: body.reason,
+          type: body.type,
+          requestedIn: body.requestedIn,
+          requestedOut: body.requestedOut,
+        },
+        status: 'sent',
+        attempts: 1,
+        createdAt: now(),
+      });
+
       return reply.status(201).send({ ok: true, regularization: reg });
     });
   });
@@ -2945,7 +3129,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         };
       });
 
-      return { items, total: list.length };
+      const policy = state.attendancePolicies.find(p => p.companyId === actor.membership.companyId);
+      const maxAllowedPerMonth = policy?.maxMonthlyRegularizations ?? 3;
+      const maxDaysWindow = policy?.maxPastDaysAllowed ?? 7;
+
+      const curMonthPrefix = new Date().toISOString().slice(0, 7);
+      const usedThisMonth = employeeId ? state.regularizations.filter(r =>
+        r.companyId === actor.membership.companyId &&
+        r.employeeId === employeeId &&
+        r.date.startsWith(curMonthPrefix) &&
+        (r.status === 'pending' || r.status === 'approved')
+      ).length : 0;
+
+      return {
+        items,
+        total: list.length,
+        quota: {
+          usedThisMonth,
+          maxAllowedPerMonth,
+          remainingThisMonth: Math.max(0, maxAllowedPerMonth - usedThisMonth),
+          maxDaysWindow,
+        },
+      };
     });
   });
 
@@ -2978,6 +3183,107 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  function applyRegularizationToDailyAttendance(
+    state: State,
+    companyId: string,
+    reg: AttendanceRegularization
+  ) {
+    const shift = getEmployeeShift(state, companyId, reg.employeeId);
+    let daily = state.dailyAttendance.find(
+      d => d.companyId === companyId && d.employeeId === reg.employeeId && d.date === reg.date
+    );
+
+    const inTime = reg.requestedIn ? `${reg.date}T${reg.requestedIn}:00.000Z` : `${reg.date}T${shift.startTime}:00.000Z`;
+    const outTime = reg.requestedOut ? `${reg.date}T${reg.requestedOut}:00.000Z` : `${reg.date}T${shift.endTime}:00.000Z`;
+
+    let grossMinutes = shift.fullDayMinutes;
+    if (reg.requestedIn && reg.requestedOut) {
+      const s = Date.parse(inTime);
+      const e = Date.parse(outTime);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+        grossMinutes = Math.round((e - s) / (60 * 1000));
+      }
+    }
+
+    // Deduct standard lunch/break time if worked longer than half day
+    const policy = state.attendancePolicies.find(p => p.companyId === companyId);
+    const breakMinutes = grossMinutes >= (shift.halfDayMinutes || 240) ? (policy?.paidBreakMinutes ?? 60) : 0;
+
+    // Check if holiday or weekend
+    const isHoliday = (state.holidays || []).some(h => h.companyId === companyId && h.date === reg.date);
+    const dateObj = new Date(reg.date + 'T00:00:00Z');
+    const dayOfWeek = dateObj.getUTCDay(); // 0 is Sunday, 6 is Saturday
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+
+    // Status & Payable hours determination
+    let status: AttendanceDayStatus = 'present';
+    let payableMinutes = shift.fullDayMinutes;
+    let overtimeMinutes = 0;
+
+    if (isHoliday || isWeekend) {
+      // Weekend / Holiday regularized work is comp-off / overtime eligible
+      status = 'present';
+      payableMinutes = grossMinutes;
+      overtimeMinutes = grossMinutes;
+    } else if (grossMinutes < (shift.halfDayMinutes || 240)) {
+      status = 'half_day';
+      payableMinutes = Math.min(grossMinutes, shift.halfDayMinutes || 240);
+      overtimeMinutes = 0;
+    } else if (grossMinutes < (shift.fullDayMinutes || 480)) {
+      status = 'half_day';
+      payableMinutes = shift.halfDayMinutes || 240;
+      overtimeMinutes = 0;
+    } else {
+      status = 'present';
+      payableMinutes = shift.fullDayMinutes || 480;
+      overtimeMinutes = Math.max(0, grossMinutes - (shift.fullDayMinutes || 480));
+    }
+
+    if (!daily) {
+      daily = {
+        id: randomUUID(),
+        companyId,
+        employeeId: reg.employeeId,
+        date: reg.date,
+        shiftId: shift.id,
+        totalWorkMinutes: grossMinutes,
+        payableMinutes,
+        breakMinutes,
+        status,
+        overtimeMinutes,
+        firstPunchIn: inTime,
+        lastPunchOut: outTime,
+      };
+      state.dailyAttendance.push(daily);
+    } else {
+      daily.status = status;
+      daily.totalWorkMinutes = grossMinutes;
+      daily.payableMinutes = payableMinutes;
+      daily.breakMinutes = breakMinutes;
+      if (reg.requestedIn) daily.firstPunchIn = inTime;
+      if (reg.requestedOut) daily.lastPunchOut = outTime;
+      daily.overtimeMinutes = overtimeMinutes;
+    }
+  }
+
+  function revertRegularizationAttendance(
+    state: State,
+    companyId: string,
+    reg: AttendanceRegularization
+  ) {
+    const daily = state.dailyAttendance.find(
+      d => d.companyId === companyId && d.employeeId === reg.employeeId && d.date === reg.date
+    );
+    if (daily) {
+      daily.status = 'absent';
+      daily.payableMinutes = 0;
+      daily.totalWorkMinutes = 0;
+      daily.overtimeMinutes = 0;
+      delete daily.firstPunchIn;
+      delete daily.lastPunchOut;
+    }
+  }
+
   app.post('/v1/attendance/regularize/:id/decide', async request => {
     const params = z.object({ id: identifier }).parse(request.params);
     const body = decideRegularizeSchema.parse(request.body);
@@ -3004,45 +3310,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       reg.updatedAt = now();
 
       if (reg.status === 'approved') {
-        const shift = getEmployeeShift(state, actor.membership.companyId, reg.employeeId);
-        let daily = state.dailyAttendance.find(d => d.companyId === actor.membership.companyId && d.employeeId === reg.employeeId && d.date === reg.date);
-        
-        const inTime = reg.requestedIn ? `${reg.date}T${reg.requestedIn}:00.000Z` : `${reg.date}T${shift.startTime}:00.000Z`;
-        const outTime = reg.requestedOut ? `${reg.date}T${reg.requestedOut}:00.000Z` : `${reg.date}T${shift.endTime}:00.000Z`;
-
-        let workedMinutes = shift.fullDayMinutes;
-        if (reg.requestedIn && reg.requestedOut) {
-          const s = Date.parse(inTime);
-          const e = Date.parse(outTime);
-          if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
-            workedMinutes = Math.round((e - s) / (60 * 1000));
-          }
-        }
-
-        if (!daily) {
-          daily = {
-            id: randomUUID(),
-            companyId: actor.membership.companyId,
-            employeeId: reg.employeeId,
-            date: reg.date,
-            shiftId: shift.id,
-            totalWorkMinutes: workedMinutes,
-            payableMinutes: Math.max(workedMinutes, shift.fullDayMinutes),
-            breakMinutes: 0,
-            status: 'present',
-            overtimeMinutes: Math.max(0, workedMinutes - shift.fullDayMinutes),
-            firstPunchIn: inTime,
-            lastPunchOut: outTime,
-          };
-          state.dailyAttendance.push(daily);
-        } else {
-          daily.status = 'present';
-          daily.totalWorkMinutes = Math.max(daily.totalWorkMinutes, workedMinutes);
-          daily.payableMinutes = Math.max(daily.payableMinutes, shift.fullDayMinutes);
-          if (reg.requestedIn) daily.firstPunchIn = inTime;
-          if (reg.requestedOut) daily.lastPunchOut = outTime;
-          daily.overtimeMinutes = Math.max(0, daily.totalWorkMinutes - shift.fullDayMinutes);
-        }
+        applyRegularizationToDailyAttendance(state, actor.membership.companyId, reg);
       }
 
       state.audit.push({
@@ -3081,6 +3349,110 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         status: 'sent',
         attempts: 1,
         createdAt: now(),
+      });
+
+      return { ok: true, regularization: reg };
+    });
+  });
+
+  app.post('/v1/attendance/regularize/bulk-decide', async request => {
+    const body = bulkDecideRegularizeSchema.parse(request.body);
+
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      const results: { id: string; status: 'approved' | 'rejected'; success: boolean; error?: string }[] = [];
+
+      for (const id of body.ids) {
+        const reg = state.regularizations.find(r => r.id === id && r.companyId === actor.membership.companyId);
+        if (!reg || reg.status !== 'pending') {
+          results.push({ id, status: body.decision === 'approve' ? 'approved' : 'rejected', success: false, error: !reg ? 'Not found' : 'Already decided' });
+          continue;
+        }
+
+        const targetEmp = state.employees.find(e => e.id === reg.employeeId && e.companyId === actor.membership.companyId);
+        const isDirectManager = targetEmp && targetEmp.managerId === actor.membership.employeeId;
+        const canDecide = PRIVILEGED.includes(actor.membership.role) || isDirectManager;
+        if (!canDecide || actor.membership.employeeId === reg.employeeId) {
+          results.push({ id, status: body.decision === 'approve' ? 'approved' : 'rejected', success: false, error: 'Permission denied or self-approval' });
+          continue;
+        }
+
+        reg.status = body.decision === 'approve' ? 'approved' : 'rejected';
+        reg.approverId = actor.user.id;
+        reg.decisionReason = body.reason || (body.decision === 'approve' ? 'Bulk approved' : 'Bulk rejected');
+        reg.decisionTimestamp = now();
+        reg.updatedAt = now();
+
+        if (reg.status === 'approved') {
+          applyRegularizationToDailyAttendance(state, actor.membership.companyId, reg);
+        }
+
+        state.audit.push({
+          id: randomUUID(),
+          companyId: actor.membership.companyId,
+          actorId: actor.user.id,
+          actorName: actor.user.name,
+          action: 'attendance.regularization_bulk_decided',
+          targetLabel: `Regularization for ${reg.date} marked ${reg.status} via bulk action`,
+          createdAt: now(),
+          requestId: request.id,
+        });
+
+        // Send Push Notification
+        const empMembership = state.memberships.find(m => m.companyId === actor.membership.companyId && m.employeeId === reg.employeeId);
+        if (empMembership) {
+          const empTokens = (state.pushDevices || [])
+            .filter(d => d.companyId === actor.membership.companyId && d.userId === empMembership.userId)
+            .map(d => d.token);
+          if (empTokens.length > 0) {
+            void sendExpoPushNotification({
+              to: empTokens,
+              title: reg.status === 'approved' ? '✅ Regularization Approved' : '❌ Regularization Rejected',
+              body: `Your attendance regularization for ${reg.date} has been ${reg.status}.`,
+              data: { type: 'attendance', id: reg.id, status: reg.status },
+            }, { isDemoOrTest: true });
+          }
+        }
+
+        results.push({ id, status: reg.status, success: true });
+      }
+
+      return {
+        ok: true,
+        decidedCount: results.filter(r => r.success).length,
+        results,
+      };
+    });
+  });
+
+  app.post('/v1/attendance/regularize/:id/revoke', async request => {
+    const params = z.object({ id: identifier }).parse(request.params);
+    const body = z.object({ reason: label(250).optional() }).parse(request.body || {});
+
+    return options.store.transaction(async state => {
+      const actor = identity(state, request, ['owner', 'hr', 'manager']);
+      const reg = state.regularizations.find(r => r.id === params.id && r.companyId === actor.membership.companyId);
+      if (!reg) throw new ApiError(404, 'NOT_FOUND', 'Regularization request not found.');
+      if (reg.status === 'pending') throw new ApiError(409, 'CANNOT_REVOKE_PENDING', 'Cannot revoke a pending request. Use decide or cancel instead.');
+
+      const previousStatus = reg.status;
+      reg.status = 'cancelled';
+      reg.decisionReason = body.reason || `Approval revoked by ${actor.user.name}`;
+      reg.updatedAt = now();
+
+      if (previousStatus === 'approved') {
+        revertRegularizationAttendance(state, actor.membership.companyId, reg);
+      }
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'attendance.regularization_revoked',
+        targetLabel: `Regularization for ${reg.date} revoked (was ${previousStatus})`,
+        createdAt: now(),
+        requestId: request.id,
       });
 
       return { ok: true, regularization: reg };
@@ -3538,28 +3910,63 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       let totalPayableDays = 0;
 
       for (const emp of employees) {
-        const attendance = state.dailyAttendance.filter(d => d.companyId === actor.membership.companyId && d.employeeId === emp.id && d.date >= startDate && d.date <= endDate);
-        const lopDays = attendance.filter(d => d.status === 'absent').length;
-        const payableDays = Math.max(0, daysInMonth - lopDays);
+        const attendance = state.dailyAttendance.filter(
+          d => d.companyId === actor.membership.companyId && d.employeeId === emp.id && d.date >= startDate && d.date <= endDate
+        );
+
+        // Account for joining date (if joined mid-month)
+        const joinedDate = emp.joinedOn ? new Date(emp.joinedOn + 'T00:00:00Z') : null;
+        let activeDaysInMonth = daysInMonth;
+        if (joinedDate && emp.joinedOn > startDate) {
+          const joinDay = joinedDate.getUTCDate();
+          activeDaysInMonth = Math.max(0, daysInMonth - (joinDay - 1));
+        }
+
+        // LOP calculation (full absent day = 1, half day = 0.5)
+        const absentDays = attendance.filter(d => d.status === 'absent').length;
+        const halfDays = attendance.filter(d => d.status === 'half_day').length;
+        const lopDays = absentDays + (halfDays * 0.5);
+        const payableDays = Math.max(0, activeDaysInMonth - lopDays);
         totalPayableDays += payableDays;
 
-        const monthlyCTC = 60000;
-        const basic = 30000;
-        const hra = 12000;
+        // Overtime calculation from attendance
+        const overtimeMinutes = attendance.reduce((sum, d) => sum + (d.overtimeMinutes || 0), 0);
 
-        const proratedGross = Math.round((monthlyCTC * payableDays) / daysInMonth);
+        // Individual Employee CTC (fallback to 60000 if not specified)
+        const monthlyCTC = emp.monthlySalary ?? 60000;
+        const basic = Math.round(monthlyCTC * 0.5);
+        const hra = Math.round(basic * 0.5);
+
+        // Prorated salary components
         const proratedBasic = Math.round((basic * payableDays) / daysInMonth);
         const proratedHra = Math.round((hra * payableDays) / daysInMonth);
-        const proratedSpecial = Math.max(0, proratedGross - proratedBasic - proratedHra);
+        const proratedSpecial = Math.max(0, Math.round((monthlyCTC * payableDays) / daysInMonth) - proratedBasic - proratedHra);
+
+        // Overtime compensation
+        const hourlyRate = Math.round(monthlyCTC / (daysInMonth * 8));
+        const overtimePay = Math.round((overtimeMinutes / 60) * hourlyRate);
+        const proratedGross = proratedBasic + proratedHra + proratedSpecial + overtimePay;
+
+        // Statutory deductions
         const pf = Math.round(proratedBasic * 0.12);
-        const tax = 200;
-        const totalDeductions = pf + tax;
+        const pt = 200; // Standard state PT
+
+        // Realistic TDS estimate based on annual CTC
+        let tds = 0;
+        const annualGross = monthlyCTC * 12;
+        if (annualGross >= 700000) {
+          const taxableAbove7L = Math.max(0, annualGross - 775000);
+          tds = Math.round((taxableAbove7L * 0.10) / 12);
+        }
+        const totalDeductions = pf + pt + tds;
         const netPayable = Math.max(0, proratedGross - totalDeductions);
 
         totalGross += proratedGross;
         totalNet += netPayable;
 
-        let payslip = state.payslips.find(ps => ps.companyId === actor.membership.companyId && ps.employeeId === emp.id && ps.month === body.month && ps.year === body.year);
+        let payslip = state.payslips.find(
+          ps => ps.companyId === actor.membership.companyId && ps.employeeId === emp.id && ps.month === body.month && ps.year === body.year
+        );
         if (!payslip) {
           payslip = {
             id: randomUUID(),
@@ -3571,13 +3978,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             calendarDays: daysInMonth,
             payableDays,
             lopDays,
-            overtimeMinutes: 0,
+            overtimeMinutes,
             basicSalary: proratedBasic,
             hra: proratedHra,
             specialAllowance: proratedSpecial,
             grossSalary: proratedGross,
             pfDeduction: pf,
-            taxDeduction: tax,
+            taxDeduction: pt + tds,
             totalDeductions,
             netPayable,
           };
@@ -3585,11 +3992,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         } else {
           payslip.payableDays = payableDays;
           payslip.lopDays = lopDays;
+          payslip.overtimeMinutes = overtimeMinutes;
           payslip.grossSalary = proratedGross;
           payslip.basicSalary = proratedBasic;
           payslip.hra = proratedHra;
           payslip.specialAllowance = proratedSpecial;
           payslip.pfDeduction = pf;
+          payslip.taxDeduction = pt + tds;
           payslip.totalDeductions = totalDeductions;
           payslip.netPayable = netPayable;
         }
@@ -3652,6 +4061,44 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         actorName: actor.user.name,
         action: 'payroll.finalized',
         targetLabel: `Payroll finalized and locked for ${period.startDate} to ${period.endDate}`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, period };
+    });
+  });
+
+  app.post('/v1/payroll/unlock', async request => {
+    const body = unlockPayrollSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only company owners or authorized payroll officers can unlock payroll.');
+      }
+
+      const period = state.payrollPeriods.find(p => p.id === body.periodId && p.companyId === actor.membership.companyId);
+      if (!period) throw new ApiError(404, 'NOT_FOUND', 'Payroll period not found.');
+      if (period.status !== 'finalized') throw new ApiError(400, 'NOT_FINALIZED', 'Only finalized payroll periods can be unlocked.');
+
+      period.status = 'review';
+      delete period.finalizedAt;
+      delete period.finalizedBy;
+
+      // Unlock associated daily attendance
+      for (const d of state.dailyAttendance) {
+        if (d.companyId === actor.membership.companyId && d.date >= period.startDate && d.date <= period.endDate) {
+          d.lockStatus = 'open';
+        }
+      }
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.unlocked',
+        targetLabel: `Payroll unlocked and reopened for ${period.startDate} to ${period.endDate}. Reason: ${body.reason || 'Admin unlock'}`,
         createdAt: now(),
         requestId: request.id,
       });
@@ -3746,6 +4193,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       month: z.coerce.number().int().min(1).max(12).optional(),
       year: z.coerce.number().int().min(2020).max(2050).optional(),
       employeeId: identifier.optional(),
+      payrollPeriodId: identifier.optional(),
       ...pagination,
     }).parse(request.query);
 
@@ -3754,6 +4202,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const isPrivileged = PRIVILEGED.includes(actor.membership.role) || actor.membership.role === 'auditor';
 
       let list = state.payslips.filter(ps => ps.companyId === actor.membership.companyId);
+      if (query.payrollPeriodId) list = list.filter(ps => ps.payrollPeriodId === query.payrollPeriodId);
       if (query.month) list = list.filter(ps => ps.month === query.month);
       if (query.year) list = list.filter(ps => ps.year === query.year);
 
@@ -3770,7 +4219,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const emp = state.employees.find(e => e.id === ps.employeeId);
         return {
           ...ps,
-          employee: emp ? { id: emp.id, employeeCode: emp.employeeCode, firstName: emp.firstName, lastName: emp.lastName, department: emp.department } : undefined,
+          employee: emp ? {
+            id: emp.id,
+            employeeCode: emp.employeeCode,
+            firstName: emp.firstName,
+            lastName: emp.lastName,
+            department: emp.department,
+            designation: emp.designation,
+            bankName: emp.bankName,
+            bankAccountNumber: emp.bankAccountNumber,
+            bankIfsc: emp.bankIfsc,
+            panNumber: emp.panNumber,
+            uanNumber: emp.uanNumber,
+          } : undefined,
         };
       });
 

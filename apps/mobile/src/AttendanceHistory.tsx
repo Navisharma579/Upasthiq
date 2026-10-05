@@ -3,7 +3,7 @@ import { ActivityIndicator, Linking, Modal, Platform, Pressable, ScrollView, Sty
 import Ionicons from '@expo/vector-icons/Ionicons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import type { BreakSession, DailyAttendance, Session, WorkSession } from '@upasthiq/contracts';
-import { api } from './api';
+import { api, getCached } from './api';
 import { durationLabel, timeLabel } from './attendance';
 import { attendanceStatuses, historyQuery, historyRange, type HistoryFilter } from './history';
 import { readableStatus } from './validation';
@@ -22,10 +22,14 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
   const [picker, setPicker] = useState<'from' | 'to' | null>(null);
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
-  const [rows, setRows] = useState<DailyAttendance[]>([]);
-  const [total, setTotal] = useState(0);
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [loading, setLoading] = useState(true);
+
+  const initialKey = session.user.employeeId ? historyQuery(filter, page, session.user.employeeId) : '';
+  const initialCached = initialKey ? getCached<{ items: DailyAttendance[]; total: number; summary: Summary }>(initialKey) : undefined;
+
+  const [rows, setRows] = useState<DailyAttendance[]>(() => initialCached?.items ?? []);
+  const [total, setTotal] = useState(() => initialCached?.total ?? 0);
+  const [summary, setSummary] = useState<Summary | null>(() => initialCached?.summary ?? null);
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState('');
   const [draftError, setDraftError] = useState('');
   const [expanded, setExpanded] = useState<DailyAttendance | null>(null);
@@ -35,19 +39,52 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
   useEffect(() => {
     if (!session.user.employeeId) { setLoading(false); return; }
     let active = true;
-    setLoading(true); setError(''); setRows([]); setSummary(null);
-    api<{ items: DailyAttendance[]; total: number; summary: Summary }>(historyQuery(filter, page, session.user.employeeId))
-      .then(result => { if (active) { setRows(result.items); setTotal(result.total); setSummary(result.summary ?? null); } })
-      .catch(async e => { if (active) { setError(e instanceof Error ? e.message : 'Unable to load attendance.'); await onError(e); } })
-      .finally(() => { if (active) setLoading(false); });
+    const query = historyQuery(filter, page, session.user.employeeId);
+    const cached = getCached<{ items: DailyAttendance[]; total: number; summary: Summary }>(query);
+    if (cached) {
+      setRows(cached.items);
+      setTotal(cached.total);
+      setSummary(cached.summary ?? null);
+      setLoading(false);
+    } else {
+      setLoading(rows.length === 0);
+    }
+    setError('');
+
+    api<{ items: DailyAttendance[]; total: number; summary: Summary }>(query)
+      .then(result => {
+        if (active) {
+          setRows(result.items);
+          setTotal(result.total);
+          setSummary(result.summary ?? null);
+        }
+      })
+      .catch(async e => {
+        if (active) {
+          setError(e instanceof Error ? e.message : 'Unable to load attendance.');
+          await onError(e);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
     return () => { active = false; };
   }, [session.user.employeeId, session.company.id, filter, page, reload, revision, onError]);
 
   useEffect(() => {
     if (!expanded) return;
-    let active = true; setDetail(null); setDetailError('');
-    api<Detail>(`/attendance/detail/${encodeURIComponent(expanded.employeeId)}/${expanded.date}`)
-      .then(r => { if (active) setDetail(r); }).catch(async e => { if (active) { setDetailError(e.message); await onError(e); } });
+    let active = true;
+    const detailKey = `/attendance/detail/${encodeURIComponent(expanded.employeeId)}/${expanded.date}`;
+    const cachedDetail = getCached<Detail>(detailKey);
+    if (cachedDetail) {
+      setDetail(cachedDetail);
+    } else {
+      setDetail(null);
+    }
+    setDetailError('');
+    api<Detail>(detailKey)
+      .then(r => { if (active) setDetail(r); })
+      .catch(async e => { if (active) { setDetailError(e.message); await onError(e); } });
     return () => { active = false; };
   }, [expanded, onError]);
 
@@ -82,12 +119,12 @@ export function AttendanceHistory({ session, revision, onError }: { session: Ses
     <View style={s.summary}>
       {[['Recorded days', summary?.days], ['Worked hours', summary ? durationLabel(summary.workedMinutes * 60) : undefined], ['Late days', summary?.late]].map(([title,value]) => <View key={String(title)} style={{ flex: 1 }}><Text style={s.metric}>{value ?? '—'}</Text><Text style={s.small}>{title}</Text></View>)}
     </View>
-    <View style={s.row}><Text style={s.section}>Daily records</Text><Pressable accessibilityRole="button" accessibilityLabel="Refresh attendance history" disabled={loading} onPress={() => setReload(v => v + 1)} style={s.refresh}><Ionicons name="refresh-outline" size={18} color="#15803D" /><Text style={s.link}>Refresh</Text></Pressable></View>
-    {error ? <View style={s.empty}><Text accessibilityRole="alert" style={s.error}>{error}</Text><Pressable onPress={() => setReload(v => v + 1)} style={s.primary}><Text style={s.white}>Try again</Text></Pressable></View> : loading ? <View style={s.empty}><ActivityIndicator color="#15803D" /><Text style={s.muted}>Loading your attendance…</Text></View> : rows.length === 0 ? <View style={s.empty}><Ionicons name="calendar-outline" size={36} color="#94A3B8" /><Text style={s.section}>No matching records</Text><Text style={s.muted}>Try another date range or status. Days without a record are not automatically marked absent.</Text></View> : rows.map(record => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`View attendance for ${record.date}`} style={s.record} onPress={() => setExpanded(record)}>
+    <View style={s.row}><Text style={s.section}>Daily records</Text><Pressable accessibilityRole="button" accessibilityLabel="Refresh attendance history" disabled={loading} onPress={() => setReload(v => v + 1)} style={s.refresh}>{loading && rows.length > 0 ? <ActivityIndicator size="small" color="#15803D" /> : <Ionicons name="refresh-outline" size={18} color="#15803D" />}<Text style={s.link}>{loading && rows.length > 0 ? 'Updating…' : 'Refresh'}</Text></Pressable></View>
+    {error ? <View style={s.empty}><Text accessibilityRole="alert" style={s.error}>{error}</Text><Pressable onPress={() => setReload(v => v + 1)} style={s.primary}><Text style={s.white}>Try again</Text></Pressable></View> : (loading && rows.length === 0) ? <View style={s.empty}><ActivityIndicator color="#15803D" /><Text style={s.muted}>Loading your attendance…</Text></View> : rows.length === 0 ? <View style={s.empty}><Ionicons name="calendar-outline" size={36} color="#94A3B8" /><Text style={s.section}>No matching records</Text><Text style={s.muted}>Try another date range or status. Days without a record are not automatically marked absent.</Text></View> : rows.map(record => <Pressable key={record.id} accessibilityRole="button" accessibilityLabel={`View attendance for ${record.date}`} style={s.record} onPress={() => setExpanded(record)}>
       <View style={s.row}><View style={s.dateBox}><Text style={s.day}>{record.date.slice(8)}</Text><Text style={s.small}>{new Date(`${record.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short' })}</Text></View><View style={{ flex: 1 }}><Text style={s.section}>{new Date(`${record.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long' })}</Text><Text style={[s.status, { color: tone(record.status) }]}>{readableStatus(record.status)}</Text></View><Ionicons name="chevron-forward" size={18} color="#94A3B8" /></View>
       <View style={s.times}>{[['In', timeLabel(record.firstPunchIn, session.company.timezone)], ['Out', timeLabel(record.lastPunchOut, session.company.timezone)], ['Worked', durationLabel(record.totalWorkMinutes * 60)]].map(([title,value]) => <View key={title} style={{ flex: 1 }}><Text style={s.small}>{title}</Text><Text style={s.time}>{value}</Text></View>)}</View>
     </Pressable>)}
-    {!loading && total > 0 && <View style={s.row}><Pressable accessibilityRole="button" disabled={page <= 1} onPress={() => setPage(v => v - 1)} style={[s.iconButton, page <= 1 && { opacity: 0.3 }]}><Ionicons name="chevron-back" size={20} color="#102B55" /></Pressable><Text style={s.muted}>Page {page} / {Math.ceil(total / 15)} · {total} records</Text><Pressable accessibilityRole="button" disabled={page * 15 >= total} onPress={() => setPage(v => v + 1)} style={[s.iconButton, page * 15 >= total && { opacity: 0.3 }]}><Ionicons name="chevron-forward" size={20} color="#102B55" /></Pressable></View>}
+    {total > 0 && <View style={s.row}><Pressable accessibilityRole="button" disabled={page <= 1} onPress={() => setPage(v => v - 1)} style={[s.iconButton, page <= 1 && { opacity: 0.3 }]}><Ionicons name="chevron-back" size={20} color="#102B55" /></Pressable><Text style={s.muted}>Page {page} / {Math.ceil(total / 15)} · {total} records</Text><Pressable accessibilityRole="button" disabled={page * 15 >= total} onPress={() => setPage(v => v + 1)} style={[s.iconButton, page * 15 >= total && { opacity: 0.3 }]}><Ionicons name="chevron-forward" size={20} color="#102B55" /></Pressable></View>}
     <Modal visible={filtersOpen} transparent animationType="slide" onRequestClose={() => setFiltersOpen(false)}>
       <View style={s.backdrop}><ScrollView contentContainerStyle={s.sheet} keyboardShouldPersistTaps="handled"><View style={s.row}><Text style={s.title}>Filter attendance</Text><Pressable accessibilityLabel="Close filters" onPress={() => setFiltersOpen(false)} style={s.iconButton}><Ionicons name="close" size={24} /></Pressable></View>
         {(['from','to'] as const).map(key => <View key={key}><Text style={s.section}>{key === 'from' ? 'Start date' : 'End date'}</Text>{Platform.OS === 'web' ? <TextInput accessibilityLabel={key === 'from' ? 'Start date YYYY-MM-DD' : 'End date YYYY-MM-DD'} style={s.dateInput} value={draft[key]} onChangeText={v => setDraft(d => ({ ...d, [key]: v }))} /> : <Pressable accessibilityRole="button" onPress={() => setPicker(key)} style={s.dateInput}><Text>{draft[key]}</Text><Ionicons name="calendar-outline" size={20} /></Pressable>}</View>)}

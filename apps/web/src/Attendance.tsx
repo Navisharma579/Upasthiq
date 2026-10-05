@@ -1,25 +1,36 @@
-import { useEffect, useState, useTransition } from 'react';
+import { Fragment, useEffect, useState, useTransition } from 'react';
 import type { FormEvent } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Building,
+  Calendar,
   CalendarCheck,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coffee,
+  Download,
   ExternalLink,
   Eye,
+  FileSpreadsheet,
+  Filter,
   History,
   Info,
   MapPin,
   Navigation,
   Play,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   ShieldCheck,
   Square,
+  TrendingUp,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -28,6 +39,7 @@ import type {
   BreakSession,
   BreakType,
   DailyAttendance,
+  Employee,
   OfficeLocation,
   PunchEvent,
   PunchLocation,
@@ -125,6 +137,47 @@ interface HistoryItem extends DailyAttendance {
   };
 }
 
+interface EmployeeReportItem {
+  employee: {
+    id: string;
+    employeeCode: string;
+    firstName: string;
+    lastName: string;
+    department: string;
+    designation: string;
+  };
+  totalDays: number;
+  present: number;
+  late: number;
+  halfDay: number;
+  absent: number;
+  onLeave: number;
+  totalWorkMinutes: number;
+  payableMinutes: number;
+  overtimeMinutes: number;
+  avgDailyMinutes: number;
+  attendancePercentage: number;
+  records: HistoryItem[];
+}
+
+interface AttendanceReportResponse {
+  from?: string;
+  to?: string;
+  summary: {
+    totalEmployees: number;
+    totalRecords: number;
+    present: number;
+    late: number;
+    halfDay: number;
+    absent: number;
+    onLeave: number;
+    totalWorkMinutes: number;
+    totalPayableMinutes: number;
+    overallAttendanceRate: number;
+  };
+  items: EmployeeReportItem[];
+}
+
 function haversineDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -137,7 +190,9 @@ function haversineDistanceMeters(lat1: number, lon1: number, lat2: number, lon2:
 }
 
 export function Attendance({ isManager, session }: { isManager: boolean; session?: Session }) {
-  const [subTab, setSubTab] = useState<'calendar' | 'clock_roster' | 'history' | 'regularization'>('calendar');
+  const [subTab, setSubTab] = useState<'calendar' | 'clock_roster' | 'history' | 'report' | 'regularization'>('calendar');
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
   const [liveState, setLiveState] = useState<AttendanceLiveState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -173,7 +228,22 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFilterDate, setHistoryFilterDate] = useState('');
+  const [historyDateTo, setHistoryDateTo] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState('');
+  const [historyEmployeeFilter, setHistoryEmployeeFilter] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
   const [, startTransition] = useTransition();
+
+  // Report Tab state
+  const [reportPeriod, setReportPeriod] = useState<'this_month' | 'last_month' | 'custom'>('this_month');
+  const [reportFrom, setReportFrom] = useState('');
+  const [reportTo, setReportTo] = useState('');
+  const [reportDeptFilter, setReportDeptFilter] = useState('');
+  const [reportEmployeeFilter, setReportEmployeeFilter] = useState('');
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportData, setReportData] = useState<AttendanceReportResponse | null>(null);
+  const [reportExpandedEmpId, setReportExpandedEmpId] = useState<string | null>(null);
 
   // Regularization state
   const [regularizations, setRegularizations] = useState<AttendanceRegularization[]>([]);
@@ -218,21 +288,155 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
     api<{ items: OfficeLocation[] }>('/locations')
       .then(res => setLocations(res.items))
       .catch(() => {});
+
+    api<{ items: Employee[] }>('/employees?page=1&limit=200')
+      .then(res => setEmployees(res.items))
+      .catch(() => {});
   }
 
   function fetchHistory() {
     setHistoryLoading(true);
     const query = new URLSearchParams();
-    if (historyFilterDate) {
-      query.set('from', historyFilterDate);
-      query.set('to', historyFilterDate);
-    }
-    query.set('limit', '50');
+    if (historyFilterDate) query.set('from', historyFilterDate);
+    if (historyDateTo) query.set('to', historyDateTo);
+    else if (historyFilterDate && !historyDateTo) query.set('to', historyFilterDate);
+    if (historyStatusFilter) query.set('status', historyStatusFilter);
+    if (historyEmployeeFilter) query.set('employeeId', historyEmployeeFilter);
+    query.set('limit', '500');
 
     api<{ items: HistoryItem[]; total: number }>(`/attendance/history?${query.toString()}`)
       .then(res => setHistoryItems(res.items))
       .catch(err => setError(messageOf(err)))
       .finally(() => setHistoryLoading(false));
+  }
+
+  function fetchReport() {
+    setReportLoading(true);
+    let from = reportFrom;
+    let to = reportTo;
+    const now = new Date();
+
+    if (reportPeriod === 'this_month') {
+      const y = now.getFullYear();
+      const m = now.getMonth();
+      from = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      to = `${y}-${String(m + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    } else if (reportPeriod === 'last_month') {
+      const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const y = prevMonthDate.getFullYear();
+      const m = prevMonthDate.getMonth();
+      from = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      to = `${y}-${String(m + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    }
+
+    const query = new URLSearchParams();
+    if (from) query.set('from', from);
+    if (to) query.set('to', to);
+    if (reportDeptFilter) query.set('department', reportDeptFilter);
+    if (reportEmployeeFilter) query.set('employeeId', reportEmployeeFilter);
+
+    api<AttendanceReportResponse>(`/attendance/report?${query.toString()}`)
+      .then(data => setReportData(data))
+      .catch(err => setError(messageOf(err)))
+      .finally(() => setReportLoading(false));
+  }
+
+  function setHistoryPreset(preset: 'today' | 'yesterday' | 'this_week' | 'this_month' | 'last_month' | 'all') {
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+
+    if (preset === 'today') {
+      setHistoryFilterDate(todayStr);
+      setHistoryDateTo(todayStr);
+    } else if (preset === 'yesterday') {
+      const yest = new Date(now.getTime() - 24 * 3600 * 1000).toISOString().slice(0, 10);
+      setHistoryFilterDate(yest);
+      setHistoryDateTo(yest);
+    } else if (preset === 'this_week') {
+      const day = now.getDay();
+      const diffToMonday = (day === 0 ? -6 : 1) - day;
+      const monday = new Date(now.getTime() + diffToMonday * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      setHistoryFilterDate(monday);
+      setHistoryDateTo(todayStr);
+    } else if (preset === 'this_month') {
+      const y = now.getFullYear();
+      const m = now.getMonth();
+      const firstDay = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+      setHistoryFilterDate(firstDay);
+      setHistoryDateTo(todayStr);
+    } else if (preset === 'last_month') {
+      const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const y = prevMonthDate.getFullYear();
+      const m = prevMonthDate.getMonth();
+      const firstDay = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+      const lastDayNum = new Date(y, m + 1, 0).getDate();
+      const lastDay = `${y}-${String(m + 1).padStart(2, '0')}-${String(lastDayNum).padStart(2, '0')}`;
+      setHistoryFilterDate(firstDay);
+      setHistoryDateTo(lastDay);
+    } else if (preset === 'all') {
+      setHistoryFilterDate('');
+      setHistoryDateTo('');
+      setHistoryStatusFilter('');
+      setHistoryEmployeeFilter('');
+      setHistorySearch('');
+    }
+  }
+
+  function exportHistoryToCSV() {
+    const headers = ['Date', 'Employee Code', 'Employee Name', 'Department', 'First Punch In', 'In Location', 'Last Punch Out', 'Out Location', 'Work Duration (Mins)', 'Break (Mins)', 'Payable (Mins)', 'Status'];
+    const rows = filteredHistory.map(h => [
+      h.date,
+      h.employee?.employeeCode || '',
+      `"${((h.employee?.firstName || '') + ' ' + (h.employee?.lastName || '')).trim()}"`,
+      `"${h.employee?.department || ''}"`,
+      h.firstPunchIn ? new Date(h.firstPunchIn).toLocaleTimeString('en-IN') : '',
+      `"${h.firstPunchInLocation?.address || ''}"`,
+      h.lastPunchOut ? new Date(h.lastPunchOut).toLocaleTimeString('en-IN') : '',
+      `"${h.lastPunchOutLocation?.address || ''}"`,
+      h.totalWorkMinutes,
+      h.breakMinutes,
+      h.payableMinutes,
+      h.status,
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `Attendance_History_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  function exportReportToCSV() {
+    if (!reportData || !reportData.items) return;
+    const headers = ['Employee Code', 'Employee Name', 'Department', 'Designation', 'Total Days', 'Present', 'Late', 'Half Day', 'Absent', 'On Leave', 'Work Hours', 'Payable Hours', 'Avg Daily Hours', 'Attendance %'];
+    const rows = reportData.items.map(item => [
+      item.employee.employeeCode,
+      `"${item.employee.firstName} ${item.employee.lastName}"`,
+      `"${item.employee.department}"`,
+      `"${item.employee.designation || ''}"`,
+      item.totalDays,
+      item.present,
+      item.late,
+      item.halfDay,
+      item.absent,
+      item.onLeave,
+      (item.totalWorkMinutes / 60).toFixed(1),
+      (item.payableMinutes / 60).toFixed(1),
+      (item.avgDailyMinutes / 60).toFixed(1),
+      `${item.attendancePercentage}%`,
+    ]);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `Attendance_Report_${reportData.from || 'period'}_to_${reportData.to || 'date'}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   }
 
   function fetchRegularizations() {
@@ -255,7 +459,13 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
     if (subTab === 'history') {
       fetchHistory();
     }
-  }, [subTab, historyFilterDate]);
+  }, [subTab, historyFilterDate, historyDateTo, historyStatusFilter, historyEmployeeFilter]);
+
+  useEffect(() => {
+    if (subTab === 'report') {
+      fetchReport();
+    }
+  }, [subTab, reportPeriod, reportFrom, reportTo, reportDeptFilter, reportEmployeeFilter]);
 
   // Accurate timer computation derived directly from server timestamps
   useEffect(() => {
@@ -636,6 +846,37 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
       .includes(rosterSearch.toLowerCase())
   );
 
+  const departments = Array.from(new Set(employees.map(e => e.department).filter(Boolean))) as string[];
+
+  const filteredHistory = historyItems.filter(h => {
+    if (historyEmployeeFilter && h.employeeId !== historyEmployeeFilter) return false;
+    if (!historySearch) return true;
+    const q = historySearch.toLowerCase();
+    const name = `${h.employee?.firstName || ''} ${h.employee?.lastName || ''}`.toLowerCase();
+    const code = h.employee?.employeeCode?.toLowerCase() || '';
+    return name.includes(q) || code.includes(q);
+  });
+
+  const historyMetrics = {
+    total: filteredHistory.length,
+    present: filteredHistory.filter(h => h.status === 'present').length,
+    late: filteredHistory.filter(h => h.status === 'late').length,
+    halfDay: filteredHistory.filter(h => h.status === 'half_day').length,
+    absent: filteredHistory.filter(h => h.status === 'absent').length,
+    onLeave: filteredHistory.filter(h => h.status === 'on_leave').length,
+    workMinutes: filteredHistory.reduce((sum, h) => sum + h.totalWorkMinutes, 0),
+    payableMinutes: filteredHistory.reduce((sum, h) => sum + h.payableMinutes, 0),
+  };
+
+  const filteredReportItems = (reportData?.items || []).filter(item => {
+    if (!reportSearch) return true;
+    const q = reportSearch.toLowerCase();
+    const name = `${item.employee.firstName} ${item.employee.lastName}`.toLowerCase();
+    const code = item.employee.employeeCode.toLowerCase();
+    const dept = (item.employee.department || '').toLowerCase();
+    return name.includes(q) || code.includes(q) || dept.includes(q);
+  });
+
   const myEmployeeId = session?.user.employeeId;
   const myRegularizations = regularizations.filter(r => !myEmployeeId || r.employeeId === myEmployeeId);
   const teamRegularizations = regularizations.filter(r => myEmployeeId && r.employeeId !== myEmployeeId);
@@ -690,6 +931,15 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
         >
           <History size={16} /> Attendance History
         </button>
+        {isManager && (
+          <button
+            type="button"
+            className={`button ${subTab === 'report' ? 'button-primary' : 'button-secondary'}`}
+            onClick={() => setSubTab('report')}
+          >
+            <BarChart3 size={16} /> Attendance Reports
+          </button>
+        )}
         <button
           type="button"
           className={`button ${subTab === 'regularization' ? 'button-primary' : 'button-secondary'}`}
@@ -721,6 +971,9 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
         <AttendanceCalendar
           session={session}
           isManager={isManager}
+          employees={employees}
+          selectedEmployeeId={selectedEmployeeId}
+          onSelectEmployee={(empId) => setSelectedEmployeeId(empId)}
           onInspect={(empId, date) => openInspectionDrawer(empId, date)}
           onRegularize={(date) => {
             setRegDate(date);
@@ -1217,34 +1470,165 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
       {/* SUBTAB 2: ATTENDANCE HISTORY */}
       {subTab === 'history' && (
         <section className="panel">
-          <div className="directory-header">
+          <div className="directory-header" style={{ marginBottom: '16px' }}>
             <div>
-              <h2>Attendance History Log <span className="count-pill">{historyItems.length}</span></h2>
-              <p>Historical daily attendance records, working hours, payable minutes, and audit links.</p>
+              <h2>Attendance History Log <span className="count-pill">{filteredHistory.length}</span></h2>
+              <p>Historical daily attendance records, verified punch GPS locations, and payable hours.</p>
             </div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={exportHistoryToCSV}
+                disabled={filteredHistory.length === 0}
+                style={{ fontSize: '13px', padding: '6px 14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Download size={14} /> Export CSV
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Date Range Presets */}
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '16px', background: 'var(--surface-muted, #f8fafc)', padding: '10px 14px', borderRadius: '10px', border: '1px solid var(--border)' }}>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Quick Filters:</span>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('today')}>Today (आज)</button>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('yesterday')}>Yesterday (कल)</button>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('this_week')}>This Week (इस सप्ताह)</button>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('this_month')}>This Month (इस महीने)</button>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('last_month')}>Last Month (पिछला महीना)</button>
+            <button type="button" className="button button-ghost" style={{ fontSize: '12px', height: '28px', padding: '0 8px' }} onClick={() => setHistoryPreset('all')}>All Records (सभी)</button>
+          </div>
+
+          {/* Detailed Filters Toolbar */}
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '20px' }}>
+            {isManager && employees.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '12px', color: 'var(--text-quiet)', fontWeight: 600 }}>Employee:</span>
+                <select
+                  value={historyEmployeeFilter}
+                  onChange={e => startTransition(() => setHistoryEmployeeFilter(e.target.value))}
+                  style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg)', fontSize: '13px' }}
+                >
+                  <option value="">All Employees (सभी कर्मचारी)</option>
+                  {employees.map(emp => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.firstName} {emp.lastName} ({emp.employeeCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--text-quiet)', fontWeight: 600 }}>Status:</span>
+              <select
+                value={historyStatusFilter}
+                onChange={e => startTransition(() => setHistoryStatusFilter(e.target.value))}
+                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg)', fontSize: '13px' }}
+              >
+                <option value="">All Statuses (सभी स्थितियां)</option>
+                <option value="present">🟢 Present (उपस्थित)</option>
+                <option value="late">🟡 Late (विलंब)</option>
+                <option value="half_day">🟠 Half Day (आधा दिन)</option>
+                <option value="absent">🔴 Absent (अनुपस्थित)</option>
+                <option value="on_leave">🔵 On Leave (छुट्टी)</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--text-quiet)' }}>From:</span>
               <input
                 type="date"
                 value={historyFilterDate}
                 onChange={e => startTransition(() => setHistoryFilterDate(e.target.value))}
-                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '13px' }}
               />
-              {historyFilterDate && (
-                <button
-                  type="button"
-                  className="button button-secondary"
-                  onClick={() => setHistoryFilterDate('')}
-                  style={{ padding: '4px 8px', fontSize: '12px' }}
-                >
-                  Clear Date
-                </button>
-              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--text-quiet)' }}>To:</span>
+              <input
+                type="date"
+                value={historyDateTo}
+                onChange={e => startTransition(() => setHistoryDateTo(e.target.value))}
+                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '13px' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <input
+                type="text"
+                placeholder="Search employee or code…"
+                value={historySearch}
+                onChange={e => setHistorySearch(e.target.value)}
+                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', minWidth: '180px', fontSize: '13px' }}
+              />
+            </div>
+
+            {(historyFilterDate || historyDateTo || historyStatusFilter || historyEmployeeFilter || historySearch) && (
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => {
+                  startTransition(() => {
+                    setHistoryFilterDate('');
+                    setHistoryDateTo('');
+                    setHistoryStatusFilter('');
+                    setHistoryEmployeeFilter('');
+                  });
+                  setHistorySearch('');
+                }}
+                style={{ padding: '6px 12px', fontSize: '12px' }}
+              >
+                Clear Filters
+              </button>
+            )}
+          </div>
+
+          {/* History KPI Summary Cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'var(--surface-muted, #f8fafc)', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Total Records</div>
+              <div style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px', color: 'var(--text-main)' }}>{historyMetrics.total}</div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+              <div style={{ fontSize: '11px', color: '#166534', textTransform: 'uppercase', fontWeight: 600 }}>Present (P)</div>
+              <div style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px', color: '#15803d' }}>
+                {historyMetrics.present}
+                <span style={{ fontSize: '11px', fontWeight: 500, marginLeft: '4px', color: '#166534' }}>
+                  ({historyMetrics.total ? Math.round((historyMetrics.present / historyMetrics.total) * 100) : 0}%)
+                </span>
+              </div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: '#fef3c7', border: '1px solid #fde68a' }}>
+              <div style={{ fontSize: '11px', color: '#92400e', textTransform: 'uppercase', fontWeight: 600 }}>Late (L)</div>
+              <div style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px', color: '#b45309' }}>{historyMetrics.late}</div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: '#fff7ed', border: '1px solid #fed7aa' }}>
+              <div style={{ fontSize: '11px', color: '#9a3412', textTransform: 'uppercase', fontWeight: 600 }}>Half Day (HD)</div>
+              <div style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px', color: '#c2410c' }}>{historyMetrics.halfDay}</div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca' }}>
+              <div style={{ fontSize: '11px', color: '#991b1b', textTransform: 'uppercase', fontWeight: 600 }}>Absent (A)</div>
+              <div style={{ fontSize: '20px', fontWeight: 800, marginTop: '2px', color: '#dc2626' }}>{historyMetrics.absent}</div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'var(--surface-muted, #f8fafc)', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Total Work Hours</div>
+              <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '2px', color: 'var(--text-main)' }}>
+                {Math.floor(historyMetrics.workMinutes / 60)}h {historyMetrics.workMinutes % 60}m
+              </div>
+            </div>
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+              <div style={{ fontSize: '11px', color: '#166534', textTransform: 'uppercase', fontWeight: 600 }}>Payable Hours</div>
+              <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '2px', color: '#15803d' }}>
+                {Math.floor(historyMetrics.payableMinutes / 60)}h {historyMetrics.payableMinutes % 60}m
+              </div>
             </div>
           </div>
 
           {historyLoading ? (
             <Loading label="Loading attendance history…" />
-          ) : historyItems.length > 0 ? (
+          ) : filteredHistory.length > 0 ? (
             <div className="table-scroll">
               <table className="directory-table">
                 <thead>
@@ -1261,25 +1645,34 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                   </tr>
                 </thead>
                 <tbody>
-                  {historyItems.map(h => (
+                  {filteredHistory.map(h => (
                     <tr key={h.id}>
                       <td className="date-cell">
                         <strong>{formatDate(h.date)}</strong>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {new Date(h.date).toLocaleDateString('en-IN', { weekday: 'short' })}
+                        </div>
                       </td>
                       {isManager && (
                         <td>
                           <strong>{h.employee?.firstName} {h.employee?.lastName}</strong>
-                          <div className="quiet-note">{h.employee?.employeeCode}</div>
+                          <div className="quiet-note">{h.employee?.employeeCode} · {h.employee?.department}</div>
                         </td>
                       )}
                       <td className="date-cell">
                         {h.firstPunchIn ? (
                           <div>
-                            <div>{new Date(h.firstPunchIn).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
+                            <div style={{ fontWeight: 600 }}>{new Date(h.firstPunchIn).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
                             {h.firstPunchInLocation && (
                               <div style={{ marginTop: '4px' }}>
-                                <a href={`https://www.google.com/maps/search/?api=1&query=${h.firstPunchInLocation.latitude},${h.firstPunchInLocation.longitude}`} target="_blank" rel="noreferrer" style={{ textDecoration: 'none', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }} title={h.firstPunchInLocation.address || 'View on Maps'}>
-                                  📍 {h.firstPunchInLocation.address || 'Maps'}
+                                <a
+                                  href={`https://www.google.com/maps/search/?api=1&query=${h.firstPunchInLocation.latitude},${h.firstPunchInLocation.longitude}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ textDecoration: 'none', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px', color: '#2563eb' }}
+                                  title={h.firstPunchInLocation.address || 'View on Maps'}
+                                >
+                                  📍 {h.firstPunchInLocation.address ? h.firstPunchInLocation.address.slice(0, 24) + '…' : 'GPS Maps'}
                                 </a>
                               </div>
                             )}
@@ -1289,11 +1682,17 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                       <td className="date-cell">
                         {h.lastPunchOut ? (
                           <div>
-                            <div>{new Date(h.lastPunchOut).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
+                            <div style={{ fontWeight: 600 }}>{new Date(h.lastPunchOut).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
                             {h.lastPunchOutLocation && (
                               <div style={{ marginTop: '4px' }}>
-                                <a href={`https://www.google.com/maps/search/?api=1&query=${h.lastPunchOutLocation.latitude},${h.lastPunchOutLocation.longitude}`} target="_blank" rel="noreferrer" style={{ textDecoration: 'none', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }} title={h.lastPunchOutLocation.address || 'View on Maps'}>
-                                  📍 {h.lastPunchOutLocation.address || 'Maps'}
+                                <a
+                                  href={`https://www.google.com/maps/search/?api=1&query=${h.lastPunchOutLocation.latitude},${h.lastPunchOutLocation.longitude}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ textDecoration: 'none', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px', color: '#2563eb' }}
+                                  title={h.lastPunchOutLocation.address || 'View on Maps'}
+                                >
+                                  📍 {h.lastPunchOutLocation.address ? h.lastPunchOutLocation.address.slice(0, 24) + '…' : 'GPS Maps'}
                                 </a>
                               </div>
                             )}
@@ -1303,7 +1702,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                       <td>{Math.floor(h.totalWorkMinutes / 60)}h {h.totalWorkMinutes % 60}m</td>
                       <td>{h.breakMinutes}m</td>
                       <td>
-                        <strong>{Math.floor(h.payableMinutes / 60)}h {h.payableMinutes % 60}m</strong>
+                        <strong style={{ color: '#16a34a' }}>{Math.floor(h.payableMinutes / 60)}h {h.payableMinutes % 60}m</strong>
                       </td>
                       <td>
                         <span className={`badge badge-${h.status === 'present' ? 'active' : h.status === 'late' ? 'invited' : 'exited'}`}>
@@ -1329,6 +1728,458 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
             <Empty
               title="No historical attendance records."
               description="No confirmed daily attendance logs found for the selected filter."
+            />
+          )}
+        </section>
+      )}
+
+      {/* SUBTAB 3: ATTENDANCE & PUNCTUALITY REPORTS */}
+      {subTab === 'report' && isManager && (
+        <section className="panel">
+          <div className="directory-header" style={{ marginBottom: '16px' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span className="eyebrow">EXECUTIVE ANALYTICS</span>
+                <span className="badge badge-active" style={{ fontSize: '11px', padding: '2px 8px' }}>
+                  Super Admin & Admin Portal
+                </span>
+              </div>
+              <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0 0 0' }}>
+                <BarChart3 size={22} style={{ color: 'var(--primary)' }} /> Attendance & Punctuality Reports
+              </h2>
+              <p>Aggregated employee attendance logs, working hours, and punctuality scores for management review.</p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={exportReportToCSV}
+                disabled={!reportData || reportData.items.length === 0}
+                style={{ fontSize: '13px', padding: '6px 14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Download size={15} /> Export CSV Report
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => window.print()}
+                style={{ fontSize: '13px', padding: '6px 14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Printer size={15} /> Print Report
+              </button>
+            </div>
+          </div>
+
+          {/* Period selector & filter bar */}
+          <div style={{ background: 'var(--surface-muted, #f8fafc)', padding: '16px', borderRadius: '12px', border: '1px solid var(--border)', marginBottom: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted)' }}>Period:</span>
+              <button
+                type="button"
+                className={`button ${reportPeriod === 'this_month' ? 'button-primary' : 'button-secondary'}`}
+                style={{ fontSize: '12px', height: '32px', padding: '0 12px' }}
+                onClick={() => {
+                  setReportPeriod('this_month');
+                  setReportFrom('');
+                  setReportTo('');
+                }}
+              >
+                This Month ({new Date().toLocaleString('en-IN', { month: 'short', year: 'numeric' })})
+              </button>
+              <button
+                type="button"
+                className={`button ${reportPeriod === 'last_month' ? 'button-primary' : 'button-secondary'}`}
+                style={{ fontSize: '12px', height: '32px', padding: '0 12px' }}
+                onClick={() => {
+                  setReportPeriod('last_month');
+                  setReportFrom('');
+                  setReportTo('');
+                }}
+              >
+                Last Month ({new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' })})
+              </button>
+              <button
+                type="button"
+                className={`button ${reportPeriod === 'custom' ? 'button-primary' : 'button-secondary'}`}
+                style={{ fontSize: '12px', height: '32px', padding: '0 12px' }}
+                onClick={() => setReportPeriod('custom')}
+              >
+                Custom Date Range
+              </button>
+
+              {reportPeriod === 'custom' && (
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="date"
+                    value={reportFrom}
+                    onChange={e => setReportFrom(e.target.value)}
+                    style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '13px' }}
+                  />
+                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>to</span>
+                  <input
+                    type="date"
+                    value={reportTo}
+                    onChange={e => setReportTo(e.target.value)}
+                    style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '13px' }}
+                  />
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    style={{ fontSize: '12px', height: '30px', padding: '0 10px' }}
+                    onClick={fetchReport}
+                  >
+                    Apply Range
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+              {departments.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Department:</span>
+                  <select
+                    value={reportDeptFilter}
+                    onChange={e => setReportDeptFilter(e.target.value)}
+                    style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg)', fontSize: '13px' }}
+                  >
+                    <option value="">All Departments (सभी विभाग)</option>
+                    {departments.map(dept => (
+                      <option key={dept} value={dept}>{dept}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {employees.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Employee:</span>
+                  <select
+                    value={reportEmployeeFilter}
+                    onChange={e => setReportEmployeeFilter(e.target.value)}
+                    style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg)', fontSize: '13px' }}
+                  >
+                    <option value="">All Employees (सभी कर्मचारी)</option>
+                    {employees.map(emp => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.firstName} {emp.lastName} ({emp.employeeCode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: '200px' }}>
+                <input
+                  type="text"
+                  placeholder="Quick search employee by name or code…"
+                  value={reportSearch}
+                  onChange={e => setReportSearch(e.target.value)}
+                  style={{ width: '100%', padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '13px' }}
+                />
+              </div>
+
+              {(reportDeptFilter || reportEmployeeFilter || reportSearch) && (
+                <button
+                  type="button"
+                  className="button button-ghost"
+                  style={{ fontSize: '12px', height: '30px' }}
+                  onClick={() => {
+                    setReportDeptFilter('');
+                    setReportEmployeeFilter('');
+                    setReportSearch('');
+                  }}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Top Executive KPI Cards */}
+          {reportData?.summary && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '14px', marginBottom: '24px' }}>
+              <div className="panel" style={{ padding: '16px', background: '#f8fafc', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Total Staff</span>
+                <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: 'var(--text-main)' }}>
+                  {reportData.summary.totalEmployees}
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#f0fdf4', borderColor: '#bbf7d0', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: '#166534', textTransform: 'uppercase', fontWeight: 600 }}>Overall Attendance</span>
+                <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#15803d' }}>
+                  {reportData.summary.overallAttendanceRate}%
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#f0fdf4', borderColor: '#bbf7d0', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: '#166534', textTransform: 'uppercase', fontWeight: 600 }}>Total Present</span>
+                <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#15803d' }}>
+                  {reportData.summary.present}
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#fef3c7', borderColor: '#fde68a', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: '#92400e', textTransform: 'uppercase', fontWeight: 600 }}>Late Arrivals</span>
+                <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#b45309' }}>
+                  {reportData.summary.late}
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#fef2f2', borderColor: '#fecaca', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: '#991b1b', textTransform: 'uppercase', fontWeight: 600 }}>Total Absences</span>
+                <div style={{ fontSize: '24px', fontWeight: 800, marginTop: '4px', color: '#dc2626' }}>
+                  {reportData.summary.absent}
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#f8fafc', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Total Logged Hours</span>
+                <div style={{ fontSize: '22px', fontWeight: 800, marginTop: '4px', color: 'var(--text-main)' }}>
+                  {Math.floor(reportData.summary.totalWorkMinutes / 60)}h {reportData.summary.totalWorkMinutes % 60}m
+                </div>
+              </div>
+
+              <div className="panel" style={{ padding: '16px', background: '#eff6ff', borderColor: '#bfdbfe', textAlign: 'center' }}>
+                <span style={{ fontSize: '11px', color: '#1e40af', textTransform: 'uppercase', fontWeight: 600 }}>Payable Hours</span>
+                <div style={{ fontSize: '22px', fontWeight: 800, marginTop: '4px', color: '#2563eb' }}>
+                  {Math.floor(reportData.summary.totalPayableMinutes / 60)}h {reportData.summary.totalPayableMinutes % 60}m
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Employee Aggregated Report Table */}
+          {reportLoading ? (
+            <Loading label="Generating attendance report analytics…" />
+          ) : filteredReportItems.length > 0 ? (
+            <div className="table-scroll">
+              <table className="directory-table">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th style={{ textAlign: 'center' }}>Total Days</th>
+                    <th style={{ textAlign: 'center' }}>Present (P)</th>
+                    <th style={{ textAlign: 'center' }}>Late (L)</th>
+                    <th style={{ textAlign: 'center' }}>Half Day</th>
+                    <th style={{ textAlign: 'center' }}>Absent (A)</th>
+                    <th style={{ textAlign: 'center' }}>Leaves</th>
+                    <th>Total Work Time</th>
+                    <th>Payable Hours</th>
+                    <th>Avg / Day</th>
+                    <th>Attendance %</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredReportItems.map(item => {
+                    const isExpanded = reportExpandedEmpId === item.employee.id;
+                    const rate = item.attendancePercentage;
+                    const rateColor = rate >= 90 ? '#15803d' : rate >= 75 ? '#b45309' : '#dc2626';
+                    const rateBg = rate >= 90 ? '#dcfce7' : rate >= 75 ? '#fef3c7' : '#fee2e2';
+
+                    return (
+                      <Fragment key={item.employee.id}>
+                        <tr style={{ background: isExpanded ? 'var(--surface-muted, #f8fafc)' : undefined }}>
+                          <td>
+                            <strong>{item.employee.firstName} {item.employee.lastName}</strong>
+                            <div className="quiet-note">
+                              {item.employee.employeeCode} · {item.employee.department}
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'center', fontWeight: 600 }}>{item.totalDays}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="count-pill" style={{ background: '#dcfce7', color: '#166534', fontWeight: 700 }}>
+                              {item.present}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="count-pill" style={{ background: '#fef3c7', color: '#92400e', fontWeight: 700 }}>
+                              {item.late}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="count-pill" style={{ background: '#fff7ed', color: '#c2410c' }}>
+                              {item.halfDay}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="count-pill" style={{ background: '#fee2e2', color: '#991b1b', fontWeight: 700 }}>
+                              {item.absent}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <span className="count-pill" style={{ background: '#eff6ff', color: '#1e40af' }}>
+                              {item.onLeave}
+                            </span>
+                          </td>
+                          <td>
+                            <strong>{Math.floor(item.totalWorkMinutes / 60)}h {item.totalWorkMinutes % 60}m</strong>
+                          </td>
+                          <td>
+                            <strong style={{ color: '#16a34a' }}>{Math.floor(item.payableMinutes / 60)}h {item.payableMinutes % 60}m</strong>
+                          </td>
+                          <td style={{ fontSize: '13px' }}>
+                            {(item.avgDailyMinutes / 60).toFixed(1)}h / day
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <div style={{ width: '60px', height: '8px', borderRadius: '4px', background: '#e2e8f0', overflow: 'hidden' }}>
+                                <div style={{ width: `${rate}%`, height: '100%', background: rateColor, borderRadius: '4px' }}></div>
+                              </div>
+                              <span style={{ fontSize: '12px', fontWeight: 700, color: rateColor, padding: '2px 6px', borderRadius: '4px', background: rateBg }}>
+                                {rate}%
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                className="button button-secondary"
+                                style={{ padding: '4px 8px', fontSize: '12px' }}
+                                onClick={() => setReportExpandedEmpId(isExpanded ? null : item.employee.id)}
+                                title="Toggle day-by-day logs"
+                              >
+                                {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Daily Logs
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-ghost"
+                                style={{ padding: '4px 8px', fontSize: '12px' }}
+                                onClick={() => {
+                                  setSelectedEmployeeId(item.employee.id);
+                                  setSubTab('calendar');
+                                }}
+                                title="View this employee's calendar"
+                              >
+                                <Calendar size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+
+                        {/* Accordion: Employee Day-by-Day Log Breakdown */}
+                        {isExpanded && (
+                          <tr key={`${item.employee.id}-expanded`} style={{ background: 'var(--surface-muted, #f8fafc)' }}>
+                            <td colSpan={12} style={{ padding: '16px 20px', borderBottom: '2px solid var(--border)' }}>
+                              <div style={{ background: '#ffffff', borderRadius: '10px', border: '1px solid var(--border)', padding: '16px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                                  <h4 style={{ margin: 0, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <Clock size={16} style={{ color: 'var(--primary)' }} />
+                                    Daily Attendance Logs for {item.employee.firstName} {item.employee.lastName} ({item.records.length} days recorded)
+                                  </h4>
+                                  <button
+                                    type="button"
+                                    className="button button-ghost"
+                                    style={{ fontSize: '12px', height: '26px' }}
+                                    onClick={() => setReportExpandedEmpId(null)}
+                                  >
+                                    Close Logs
+                                  </button>
+                                </div>
+
+                                {item.records.length > 0 ? (
+                                  <div className="table-scroll">
+                                    <table className="directory-table" style={{ fontSize: '13px' }}>
+                                      <thead>
+                                        <tr>
+                                          <th>Date</th>
+                                          <th>First In (Time & GPS Location)</th>
+                                          <th>Last Out (Time & GPS Location)</th>
+                                          <th>Work Hours</th>
+                                          <th>Break</th>
+                                          <th>Payable</th>
+                                          <th>Day Status</th>
+                                          <th>Map Audit</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {item.records.map(r => (
+                                          <tr key={r.id}>
+                                            <td className="date-cell">
+                                              <strong>{formatDate(r.date)}</strong>
+                                              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                                {new Date(r.date).toLocaleDateString('en-IN', { weekday: 'short' })}
+                                              </div>
+                                            </td>
+                                            <td>
+                                              {r.firstPunchIn ? (
+                                                <div>
+                                                  <div style={{ fontWeight: 600 }}>{new Date(r.firstPunchIn).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
+                                                  {r.firstPunchInLocation && (
+                                                    <a
+                                                      href={`https://www.google.com/maps/search/?api=1&query=${r.firstPunchInLocation.latitude},${r.firstPunchInLocation.longitude}`}
+                                                      target="_blank"
+                                                      rel="noreferrer"
+                                                      style={{ fontSize: '11px', textDecoration: 'none', color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '2px' }}
+                                                      title={r.firstPunchInLocation.address || 'Open Maps'}
+                                                    >
+                                                      📍 {r.firstPunchInLocation.address ? r.firstPunchInLocation.address.slice(0, 30) + '…' : 'View GPS Map'}
+                                                    </a>
+                                                  )}
+                                                </div>
+                                              ) : '—'}
+                                            </td>
+                                            <td>
+                                              {r.lastPunchOut ? (
+                                                <div>
+                                                  <div style={{ fontWeight: 600 }}>{new Date(r.lastPunchOut).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
+                                                  {r.lastPunchOutLocation && (
+                                                    <a
+                                                      href={`https://www.google.com/maps/search/?api=1&query=${r.lastPunchOutLocation.latitude},${r.lastPunchOutLocation.longitude}`}
+                                                      target="_blank"
+                                                      rel="noreferrer"
+                                                      style={{ fontSize: '11px', textDecoration: 'none', color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '2px' }}
+                                                      title={r.lastPunchOutLocation.address || 'Open Maps'}
+                                                    >
+                                                      📍 {r.lastPunchOutLocation.address ? r.lastPunchOutLocation.address.slice(0, 30) + '…' : 'View GPS Map'}
+                                                    </a>
+                                                  )}
+                                                </div>
+                                              ) : '—'}
+                                            </td>
+                                            <td>{Math.floor(r.totalWorkMinutes / 60)}h {r.totalWorkMinutes % 60}m</td>
+                                            <td>{r.breakMinutes}m</td>
+                                            <td><strong style={{ color: '#16a34a' }}>{Math.floor(r.payableMinutes / 60)}h {r.payableMinutes % 60}m</strong></td>
+                                            <td>
+                                              <span className={`badge badge-${r.status === 'present' ? 'active' : r.status === 'late' ? 'invited' : 'exited'}`}>
+                                                {r.status.toUpperCase()}
+                                              </span>
+                                            </td>
+                                            <td>
+                                              <button
+                                                type="button"
+                                                className="button button-secondary"
+                                                style={{ padding: '2px 8px', fontSize: '11px' }}
+                                                onClick={() => openInspectionDrawer(item.employee.id, r.date)}
+                                              >
+                                                <Eye size={12} /> Inspect
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                ) : (
+                                  <p className="quiet-note" style={{ margin: 0 }}>No daily logs recorded for this employee in this period.</p>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty
+              title="No attendance report data."
+              description="No attendance records found for the selected department, employee, or date range."
             />
           )}
         </section>
@@ -1637,7 +2488,16 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                       </>
                     )}
                     {inspectData.punchIn.mapUrl && (
-                      <div style={{ gridColumn: 'span 2', marginTop: '6px' }}>
+                      <div style={{ gridColumn: 'span 2', marginTop: '12px' }}>
+                        <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--border)', marginBottom: '8px' }}>
+                          <iframe 
+                            width="100%" 
+                            height="200" 
+                            style={{ border: 0, display: 'block' }}
+                            src={`https://maps.google.com/maps?q=${inspectData.punchIn.location?.latitude},${inspectData.punchIn.location?.longitude}&hl=en&z=15&output=embed`}
+                            title="Punch In Location Map"
+                          ></iframe>
+                        </div>
                         <a
                           href={inspectData.punchIn.mapUrl}
                           target="_blank"
@@ -1645,7 +2505,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                           className="button button-secondary"
                           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '4px 10px' }}
                         >
-                          <ExternalLink size={14} /> View Location on Map
+                          <ExternalLink size={14} /> Open in Google Maps
                         </a>
                       </div>
                     )}
@@ -1711,7 +2571,16 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                       </>
                     )}
                     {inspectData.punchOut.mapUrl && (
-                      <div style={{ gridColumn: 'span 2', marginTop: '6px' }}>
+                      <div style={{ gridColumn: 'span 2', marginTop: '12px' }}>
+                        <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--border)', marginBottom: '8px' }}>
+                          <iframe 
+                            width="100%" 
+                            height="200" 
+                            style={{ border: 0, display: 'block' }}
+                            src={`https://maps.google.com/maps?q=${inspectData.punchOut.location?.latitude},${inspectData.punchOut.location?.longitude}&hl=en&z=15&output=embed`}
+                            title="Punch Out Location Map"
+                          ></iframe>
+                        </div>
                         <a
                           href={inspectData.punchOut.mapUrl}
                           target="_blank"
@@ -1719,7 +2588,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                           className="button button-secondary"
                           style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '4px 10px' }}
                         >
-                          <ExternalLink size={14} /> View Location on Map
+                          <ExternalLink size={14} /> Open in Google Maps
                         </a>
                       </div>
                     )}

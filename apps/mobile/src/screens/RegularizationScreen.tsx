@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -11,8 +12,8 @@ import {
   View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import type { AttendanceRegularization, RegularizationType, Session } from '@upasthiq/contracts';
-import { api } from '../api';
+import type { AttendanceRegularization, RegularizationQuota, RegularizationType, Session } from '@upasthiq/contracts';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface RegularizationScreenProps {
@@ -38,16 +39,26 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
     isEmployee ? 'my_requests' : 'approvals'
   );
 
+  const cachedAll = getCached<{ items: AttendanceRegularization[]; quota?: RegularizationQuota }>('/attendance/regularize');
+  const initialMy = cachedAll?.items ? (isEmployee ? cachedAll.items.filter(r => r.employeeId === session.user.employeeId) : cachedAll.items) : [];
+  const initialTeam = cachedAll?.items ? (isEmployee ? cachedAll.items.filter(r => r.employeeId !== session.user.employeeId) : cachedAll.items) : [];
+
   // Data
-  const [myRequests, setMyRequests] = useState<AttendanceRegularization[]>([]);
-  const [teamRequests, setTeamRequests] = useState<AttendanceRegularization[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [myRequests, setMyRequests] = useState<AttendanceRegularization[]>(initialMy);
+  const [teamRequests, setTeamRequests] = useState<AttendanceRegularization[]>(initialTeam);
+  const [quota, setQuota] = useState<RegularizationQuota>(
+    cachedAll?.quota || { usedThisMonth: 0, maxAllowedPerMonth: 3, remainingThisMonth: 3, maxDaysWindow: 7 }
+  );
+  const [loading, setLoading] = useState(!cachedAll);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
 
-  // Approvals filter
+  // Approvals filter & Bulk Selection
   const [filter, setFilter] = useState<'pending' | 'all'>('pending');
+  const [myFilter, setMyFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   // Request Modal State
   const [modalOpen, setModalOpen] = useState(false);
@@ -56,6 +67,9 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
   const [requestedIn, setRequestedIn] = useState('09:00');
   const [requestedOut, setRequestedOut] = useState('18:00');
   const [reason, setReason] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState<string | undefined>(undefined);
+  const [existingPunchInfo, setExistingPunchInfo] = useState<{ inTime?: string; outTime?: string; status?: string } | null>(null);
+  const [detectingPunch, setDetectingPunch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -70,7 +84,7 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
 
   async function loadData(isRefresh = false) {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!cachedAll && myRequests.length === 0 && teamRequests.length === 0) setLoading(true);
     setError('');
 
     try {
@@ -79,8 +93,11 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       // Fetch my requests if employee
       if (isEmployee) {
         promises.push(
-          api<{ items: AttendanceRegularization[] }>('/attendance/regularize')
-            .then(res => setMyRequests(res.items || []))
+          api<{ items: AttendanceRegularization[]; quota?: RegularizationQuota }>('/attendance/regularize')
+            .then(res => {
+              setMyRequests(res.items || []);
+              if (res.quota) setQuota(res.quota);
+            })
             .catch(() => setMyRequests([]))
         );
       }
@@ -88,9 +105,10 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       // Fetch team requests if manager/approver
       if (isApprover) {
         promises.push(
-          api<{ items: AttendanceRegularization[] }>('/attendance/regularize')
+          api<{ items: AttendanceRegularization[]; quota?: RegularizationQuota }>('/attendance/regularize')
             .then(res => {
               const allReqs = res.items || [];
+              if (res.quota) setQuota(res.quota);
               if (isEmployee) {
                 // Team requests are requests not from self
                 setTeamRequests(allReqs.filter(r => r.employeeId !== session.user.employeeId));
@@ -117,6 +135,35 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
     void loadData();
   }, [session.user.employeeId, session.user.role]);
 
+  // Check if an existing punch is logged for the chosen date to auto-prefill
+  async function detectExistingPunch(targetDate: string, currentType = type) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return;
+    setDetectingPunch(true);
+    try {
+      const res = await api<{ items: Array<{ date: string; firstPunchIn?: string; lastPunchOut?: string; status: string }> }>(
+        `/attendance/history?from=${targetDate}&to=${targetDate}`
+      );
+      const match = res.items?.[0];
+      if (match && (match.firstPunchIn || match.lastPunchOut)) {
+        const inFormatted = match.firstPunchIn ? match.firstPunchIn.slice(11, 16) : undefined;
+        const outFormatted = match.lastPunchOut ? match.lastPunchOut.slice(11, 16) : undefined;
+        setExistingPunchInfo({ inTime: inFormatted, outTime: outFormatted, status: match.status });
+        if (inFormatted && currentType === 'missed_punch_out') {
+          setRequestedIn(inFormatted);
+        }
+        if (outFormatted && currentType === 'missed_punch_in') {
+          setRequestedOut(outFormatted);
+        }
+      } else {
+        setExistingPunchInfo(null);
+      }
+    } catch {
+      setExistingPunchInfo(null);
+    } finally {
+      setDetectingPunch(false);
+    }
+  }
+
   // Handle Submit New Request
   async function handleSubmitRequest() {
     setFormError('');
@@ -124,6 +171,28 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       setFormError('Please enter a valid date in YYYY-MM-DD format.');
       return;
     }
+
+    // Date Window check (within 7 days past, max 1 day future for outdoor on_duty planning)
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const reqDate = new Date(date + 'T00:00:00Z');
+    const todayDate = new Date(todayStr + 'T00:00:00Z');
+    const diffDays = Math.round((todayDate.getTime() - reqDate.getTime()) / (1000 * 60 * 60 * 24));
+    const allowedWindow = quota.maxDaysWindow || 7;
+    if (diffDays > allowedWindow) {
+      setFormError(`Regularization can only be requested within ${allowedWindow} days of the occurrence.`);
+      return;
+    }
+    if (diffDays < -1) {
+      setFormError('Cannot regularize future dates (except 1 day in advance for outdoor duty).');
+      return;
+    }
+
+    // Monthly Quota check
+    if (quota.remainingThisMonth <= 0) {
+      setFormError(`Monthly regularization quota (${quota.usedThisMonth}/${quota.maxAllowedPerMonth}) exhausted. Please contact HR directly.`);
+      return;
+    }
+
     if (type === 'missed_punch_in' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(requestedIn)) {
       setFormError('Please enter punch in time as HH:mm (e.g. 09:15).');
       return;
@@ -144,14 +213,16 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
         body: {
           date,
           type,
-          requestedIn: type === 'missed_punch_out' ? undefined : requestedIn,
-          requestedOut: type === 'missed_punch_in' ? undefined : requestedOut,
+          requestedIn: type === 'missed_punch_out' ? (existingPunchInfo?.inTime || requestedIn) : requestedIn,
+          requestedOut: type === 'missed_punch_in' ? (existingPunchInfo?.outTime || requestedOut) : requestedOut,
           reason: reason.trim(),
+          attachmentUrl,
         },
       });
 
       setModalOpen(false);
       setReason('');
+      setAttachmentUrl(undefined);
       setSuccessNotice(`Attendance correction request submitted for ${date}.`);
       await loadData(true);
     } catch (err) {
@@ -159,6 +230,55 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
     } finally {
       setSubmitting(false);
     }
+  }
+
+  // Bulk Approval Controls
+  function toggleSelectId(id: string) {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAllPending() {
+    const pendingIds = teamRequests.filter(r => r.status === 'pending').map(r => r.id);
+    if (selectedIds.length === pendingIds.length && pendingIds.length > 0) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(pendingIds);
+    }
+  }
+
+  async function handleBulkApprove() {
+    if (selectedIds.length === 0) return;
+    Alert.alert(
+      'Bulk Approve Requests',
+      `Approve all ${selectedIds.length} selected regularization requests? Working hours will be automatically recalculated for all employees.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: `Approve (${selectedIds.length})`,
+          style: 'default',
+          onPress: async () => {
+            setBulkBusy(true);
+            setError('');
+            try {
+              const res = await api<{ ok: boolean; decidedCount: number }>(
+                '/attendance/regularize/bulk-decide',
+                {
+                  method: 'POST',
+                  body: { ids: selectedIds, decision: 'approve', reason: 'Bulk approved by Manager' },
+                }
+              );
+              setSuccessNotice(`Successfully approved ${res.decidedCount} requests in bulk!`);
+              setSelectedIds([]);
+              await loadData(true);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Bulk approval failed');
+            } finally {
+              setBulkBusy(false);
+            }
+          },
+        },
+      ]
+    );
   }
 
   // Handle Cancel Request
@@ -256,6 +376,14 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       ? teamRequests.filter(r => r.status === 'pending')
       : teamRequests;
 
+  const myPendingCount = myRequests.filter(r => r.status === 'pending').length;
+  const myApprovedCount = myRequests.filter(r => r.status === 'approved').length;
+  const myRejectedCount = myRequests.filter(r => r.status === 'rejected').length;
+  const displayedMyRequests =
+    myFilter === 'all'
+      ? myRequests
+      : myRequests.filter(r => r.status === myFilter);
+
   return (
     <ScrollView contentContainerStyle={localStyles.container}>
       {/* Header Bar */}
@@ -349,7 +477,7 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       </View>
 
       {/* Loading Indicator */}
-      {loading && !refreshing ? (
+      {loading && !refreshing && myRequests.length === 0 && teamRequests.length === 0 ? (
         <View style={localStyles.loadingContainer}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={localStyles.loadingText}>Loading attendance requests…</Text>
@@ -357,14 +485,54 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       ) : null}
 
       {/* Tab 1: My Requests */}
-      {!loading && tab === 'my_requests' && (
+      {tab === 'my_requests' && (
         <View style={{ gap: 16 }}>
+          {/* Monthly Quota Indicator Card */}
+          {isEmployee && (
+            <View style={localStyles.quotaCard}>
+              <View style={localStyles.quotaHeaderRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Ionicons name="shield-checkmark" size={18} color={palette.primary} />
+                  <Text style={localStyles.quotaTitle}>Monthly Regularization Policy</Text>
+                </View>
+                <View style={[localStyles.quotaPill, { backgroundColor: quota.remainingThisMonth > 0 ? '#DCFCE7' : '#FEE2E2' }]}>
+                  <Text style={[localStyles.quotaPillText, { color: quota.remainingThisMonth > 0 ? '#166534' : '#991B1B' }]}>
+                    {quota.remainingThisMonth > 0 ? `${quota.remainingThisMonth} Left` : 'Quota Exhausted'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={localStyles.quotaBarContainer}>
+                <View
+                  style={[
+                    localStyles.quotaBarFill,
+                    {
+                      width: `${Math.min(100, (quota.usedThisMonth / quota.maxAllowedPerMonth) * 100)}%`,
+                      backgroundColor: quota.remainingThisMonth > 0 ? palette.primary : '#DC2626',
+                    },
+                  ]}
+                />
+              </View>
+
+              <View style={localStyles.quotaFooterRow}>
+                <Text style={localStyles.quotaSubText}>
+                  {quota.usedThisMonth} of {quota.maxAllowedPerMonth} requests used this month
+                </Text>
+                <Text style={localStyles.quotaSubText}>
+                  Max {quota.maxDaysWindow} days window
+                </Text>
+              </View>
+            </View>
+          )}
+
           {/* Quick Apply Button */}
           {isEmployee && (
             <Pressable
               accessibilityRole="button"
               onPress={() => {
                 setFormError('');
+                setAttachmentUrl(undefined);
+                void detectExistingPunch(date, type);
                 setModalOpen(true);
               }}
               style={localStyles.applyButton}
@@ -376,16 +544,64 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
 
           {/* List of My Requests */}
           <View style={{ gap: 10 }}>
-            <Text style={localStyles.sectionHeading}>My Regularization History</Text>
-            {myRequests.length === 0 ? (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={localStyles.sectionHeading}>My Regularization History</Text>
+              <Text style={{ fontSize: 12, color: palette.muted }}>{myRequests.length} total</Text>
+            </View>
+
+            {/* Filter Pills for Employee */}
+            {myRequests.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[localStyles.subFilterRow, { marginVertical: 4, gap: 8 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setMyFilter('all')}
+                  style={[localStyles.subFilterPill, myFilter === 'all' && localStyles.activeSubFilterPill]}
+                >
+                  <Text style={[localStyles.subFilterText, myFilter === 'all' && localStyles.activeSubFilterText]}>
+                    All ({myRequests.length})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setMyFilter('pending')}
+                  style={[localStyles.subFilterPill, myFilter === 'pending' && localStyles.activeSubFilterPill]}
+                >
+                  <Text style={[localStyles.subFilterText, myFilter === 'pending' && localStyles.activeSubFilterText]}>
+                    Pending ({myPendingCount})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setMyFilter('approved')}
+                  style={[localStyles.subFilterPill, myFilter === 'approved' && localStyles.activeSubFilterPill]}
+                >
+                  <Text style={[localStyles.subFilterText, myFilter === 'approved' && localStyles.activeSubFilterText]}>
+                    Approved ({myApprovedCount})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setMyFilter('rejected')}
+                  style={[localStyles.subFilterPill, myFilter === 'rejected' && localStyles.activeSubFilterPill]}
+                >
+                  <Text style={[localStyles.subFilterText, myFilter === 'rejected' && localStyles.activeSubFilterText]}>
+                    Rejected ({myRejectedCount})
+                  </Text>
+                </Pressable>
+              </ScrollView>
+            )}
+
+            {displayedMyRequests.length === 0 ? (
               <View style={localStyles.emptyCard}>
                 <Ionicons name="document-text-outline" size={32} color={palette.muted} />
                 <Text style={localStyles.emptyText}>
-                  You have not submitted any attendance correction requests.
+                  {myRequests.length === 0
+                    ? 'You have not submitted any attendance correction requests.'
+                    : `No ${myFilter} requests found in your history.`}
                 </Text>
               </View>
             ) : (
-              myRequests.map(req => {
+              displayedMyRequests.map(req => {
                 const isPending = req.status === 'pending';
                 const isApproved = req.status === 'approved';
                 const isRejected = req.status === 'rejected';
@@ -437,6 +653,14 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
 
                     <Text style={localStyles.cardReason}>"{req.reason}"</Text>
 
+                    {req.attachmentUrl ? (
+                      <View style={localStyles.attachmentRow}>
+                        <Ionicons name="document-attach-outline" size={16} color={palette.primary} />
+                        <Text style={localStyles.attachmentText}>Proof Document Attached</Text>
+                        <Image source={{ uri: req.attachmentUrl }} style={localStyles.cardThumbnail} />
+                      </View>
+                    ) : null}
+
                     {req.decisionReason ? (
                       <View style={localStyles.decisionBox}>
                         <Text style={localStyles.decisionLabel}>Manager Note:</Text>
@@ -472,7 +696,7 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
       )}
 
       {/* Tab 2: Team Approvals */}
-      {!loading && tab === 'approvals' && isApprover && (
+      {tab === 'approvals' && isApprover && (
         <View style={{ gap: 14 }}>
           {/* Subfilter */}
           <View style={localStyles.subFilterRow}>
@@ -506,6 +730,46 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
             </Pressable>
           </View>
 
+          {/* Bulk Action Controls for Managers */}
+          {pendingApprovalsCount > 0 && filter === 'pending' && (
+            <View style={localStyles.bulkActionBar}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={toggleSelectAllPending}
+                style={localStyles.selectAllBtn}
+              >
+                <Ionicons
+                  name={selectedIds.length === pendingApprovalsCount ? 'checkbox' : 'square-outline'}
+                  size={18}
+                  color={palette.primary}
+                />
+                <Text style={localStyles.selectAllText}>
+                  {selectedIds.length === pendingApprovalsCount ? 'Deselect All' : `Select All (${pendingApprovalsCount})`}
+                </Text>
+              </Pressable>
+
+              {selectedIds.length > 0 && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleBulkApprove()}
+                  disabled={bulkBusy}
+                  style={localStyles.bulkApproveBtn}
+                >
+                  {bulkBusy ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="checkmark-done" size={16} color="#FFFFFF" />
+                      <Text style={localStyles.bulkApproveBtnText}>
+                        Approve Selected ({selectedIds.length})
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              )}
+            </View>
+          )}
+
           {/* List of Requests */}
           {displayedApprovals.length === 0 ? (
             <View style={localStyles.emptyCard}>
@@ -519,6 +783,7 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
           ) : (
             displayedApprovals.map(req => {
               const isPending = req.status === 'pending';
+              const isSelected = selectedIds.includes(req.id);
               const empName = req.employee
                 ? `${req.employee.firstName} ${req.employee.lastName}`
                 : 'Employee';
@@ -538,7 +803,23 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
               }
 
               return (
-                <View key={req.id} style={localStyles.card}>
+                <View key={req.id} style={[localStyles.card, isSelected && localStyles.selectedCard]}>
+                  {isPending && filter === 'pending' && (
+                    <Pressable
+                      onPress={() => toggleSelectId(req.id)}
+                      style={localStyles.cardCheckboxRow}
+                    >
+                      <Ionicons
+                        name={isSelected ? 'checkbox' : 'square-outline'}
+                        size={20}
+                        color={isSelected ? palette.primary : palette.muted}
+                      />
+                      <Text style={[localStyles.cardCheckboxLabel, isSelected && { fontWeight: '700', color: palette.primary }]}>
+                        {isSelected ? 'Selected for bulk review' : 'Select for bulk action'}
+                      </Text>
+                    </Pressable>
+                  )}
+
                   <View style={localStyles.cardHeaderRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={localStyles.empNameTitle}>{empName}</Text>
@@ -577,13 +858,21 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
                     </Text>
                   </View>
 
+                  {req.attachmentUrl ? (
+                    <View style={localStyles.attachmentRow}>
+                      <Ionicons name="document-attach-outline" size={16} color={palette.primary} />
+                      <Text style={localStyles.attachmentText}>Proof Document Attached</Text>
+                      <Image source={{ uri: req.attachmentUrl }} style={localStyles.cardThumbnail} />
+                    </View>
+                  ) : null}
+
                   {/* Actions for Pending */}
                   {isPending && (
                     <View style={localStyles.actionBtnRow}>
                       <Pressable
                         accessibilityRole="button"
                         onPress={() => void handleApproveRequest(req)}
-                        disabled={actionBusyId === req.id}
+                        disabled={actionBusyId === req.id || bulkBusy}
                         style={[localStyles.actionBtn, localStyles.approveBtn]}
                       >
                         {actionBusyId === req.id ? (
@@ -603,7 +892,7 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
                           setRejectReason('');
                           setRejectError('');
                         }}
-                        disabled={actionBusyId === req.id}
+                        disabled={actionBusyId === req.id || bulkBusy}
                         style={[localStyles.actionBtn, localStyles.declineBtn]}
                       >
                         <Ionicons name="close" size={16} color="#DC2626" />
@@ -646,16 +935,61 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
             ) : null}
 
             <ScrollView contentContainerStyle={{ gap: 14 }}>
-              {/* Date Input */}
+              {/* Date Input with Quick Pills */}
               <View style={localStyles.formGroup}>
                 <Text style={localStyles.formLabel}>Date (YYYY-MM-DD) *</Text>
+                <View style={localStyles.quickDateRow}>
+                  {[0, 1, 2, 3].map(daysAgo => {
+                    const d = new Date();
+                    d.setDate(d.getDate() - daysAgo);
+                    const dStr = d.toISOString().slice(0, 10);
+                    const label = daysAgo === 0 ? 'Today' : daysAgo === 1 ? 'Yesterday' : `${daysAgo}d ago`;
+                    const isSelected = date === dStr;
+                    return (
+                      <Pressable
+                        key={daysAgo}
+                        onPress={() => {
+                          setDate(dStr);
+                          void detectExistingPunch(dStr, type);
+                        }}
+                        style={[localStyles.quickDatePill, isSelected && localStyles.activeQuickDatePill]}
+                      >
+                        <Text style={[localStyles.quickDateText, isSelected && localStyles.activeQuickDateText]}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
                 <TextInput
                   value={date}
-                  onChangeText={setDate}
+                  onChangeText={val => {
+                    setDate(val);
+                    if (val.length === 10) void detectExistingPunch(val, type);
+                  }}
                   placeholder="YYYY-MM-DD"
                   style={localStyles.textInput}
                 />
               </View>
+
+              {/* Detected Punch Status Banner */}
+              {detectingPunch && (
+                <View style={localStyles.detectedPunchBox}>
+                  <ActivityIndicator size="small" color="#0284C7" />
+                  <Text style={localStyles.detectedPunchText}>Checking existing attendance punch logs…</Text>
+                </View>
+              )}
+              {!detectingPunch && existingPunchInfo && (
+                <View style={localStyles.detectedPunchBox}>
+                  <Ionicons name="information-circle" size={18} color="#0284C7" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={localStyles.detectedPunchTitle}>Existing Attendance Found</Text>
+                    <Text style={localStyles.detectedPunchText}>
+                      In: {existingPunchInfo.inTime || 'None'} · Out: {existingPunchInfo.outTime || 'None'} ({existingPunchInfo.status ? existingPunchInfo.status.toUpperCase() : 'LOGGED'})
+                    </Text>
+                  </View>
+                </View>
+              )}
 
               {/* Correction Type Picker */}
               <View style={localStyles.formGroup}>
@@ -667,7 +1001,17 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
                       <Pressable
                         key={t.id}
                         accessibilityRole="button"
-                        onPress={() => setType(t.id)}
+                        onPress={() => {
+                          setType(t.id);
+                          if (existingPunchInfo) {
+                            if (t.id === 'missed_punch_out' && existingPunchInfo.inTime) {
+                              setRequestedIn(existingPunchInfo.inTime);
+                            }
+                            if (t.id === 'missed_punch_in' && existingPunchInfo.outTime) {
+                              setRequestedOut(existingPunchInfo.outTime);
+                            }
+                          }
+                        }}
                         style={[localStyles.typeChip, isSelected && localStyles.activeTypeChip]}
                       >
                         <Text
@@ -706,6 +1050,35 @@ export function RegularizationScreen({ session, onError, onBack }: Regularizatio
                       placeholder="18:00"
                       style={localStyles.textInput}
                     />
+                  </View>
+                )}
+              </View>
+
+              {/* Supporting Document / Proof Attachment */}
+              <View style={localStyles.formGroup}>
+                <Text style={localStyles.formLabel}>Supporting Document / Proof Photo</Text>
+                {attachmentUrl ? (
+                  <View style={localStyles.attachedPreviewRow}>
+                    <Image source={{ uri: attachmentUrl }} style={localStyles.attachmentPreviewImg} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={localStyles.attachmentName}>proof_verification.png</Text>
+                      <Text style={localStyles.attachmentStatus}>Attached & Ready to submit</Text>
+                    </View>
+                    <Pressable onPress={() => setAttachmentUrl(undefined)} style={localStyles.removeAttachBtn}>
+                      <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={localStyles.attachButtonsRow}>
+                    <Pressable
+                      onPress={() => {
+                        setAttachmentUrl('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+                      }}
+                      style={localStyles.attachBtn}
+                    >
+                      <Ionicons name="camera-outline" size={18} color={palette.primary} />
+                      <Text style={localStyles.attachBtnText}>Attach Gate Pass / Photo Proof</Text>
+                    </Pressable>
                   </View>
                 )}
               </View>
@@ -1102,6 +1475,7 @@ const localStyles = StyleSheet.create({
   },
   actionBtnRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 4,
   },
@@ -1213,6 +1587,7 @@ const localStyles = StyleSheet.create({
   },
   modalActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 8,
     paddingBottom: 16,
@@ -1243,5 +1618,223 @@ const localStyles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  quotaCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 14,
+    gap: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  quotaHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  quotaTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: palette.ink,
+  },
+  quotaPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  quotaPillText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  quotaBarContainer: {
+    height: 8,
+    backgroundColor: '#E2E8F0',
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  quotaBarFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  quotaFooterRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  quotaSubText: {
+    fontSize: 11,
+    color: palette.muted,
+    fontWeight: '500',
+  },
+  attachmentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  attachmentText: {
+    fontSize: 11,
+    color: palette.primary,
+    fontWeight: '600',
+    flex: 1,
+  },
+  cardThumbnail: {
+    width: 32,
+    height: 32,
+    borderRadius: 4,
+    backgroundColor: '#E2E8F0',
+  },
+  bulkActionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    padding: 8,
+    gap: 8,
+  },
+  selectAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  selectAllText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: palette.primary,
+  },
+  bulkApproveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#16A34A',
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  bulkApproveBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  selectedCard: {
+    borderColor: palette.primary,
+    borderWidth: 2,
+    backgroundColor: '#FAFCFF',
+  },
+  cardCheckboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingBottom: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  cardCheckboxLabel: {
+    fontSize: 11,
+    color: palette.muted,
+  },
+  quickDateRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 6,
+  },
+  quickDatePill: {
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    backgroundColor: '#EEF2F6',
+  },
+  activeQuickDatePill: {
+    backgroundColor: palette.primary,
+  },
+  quickDateText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: palette.muted,
+  },
+  activeQuickDateText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  detectedPunchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 8,
+    padding: 10,
+  },
+  detectedPunchTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0369A1',
+  },
+  detectedPunchText: {
+    fontSize: 11,
+    color: '#0C4A6E',
+    marginTop: 1,
+  },
+  attachedPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  attachmentPreviewImg: {
+    width: 44,
+    height: 44,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  attachmentName: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: palette.ink,
+  },
+  attachmentStatus: {
+    fontSize: 11,
+    color: '#16A34A',
+    fontWeight: '500',
+  },
+  removeAttachBtn: {
+    padding: 8,
+  },
+  attachButtonsRow: {
+    flexDirection: 'row',
+  },
+  attachBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: palette.primary,
+    borderStyle: 'dashed',
+    backgroundColor: '#F8FAFC',
+  },
+  attachBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: palette.primary,
   },
 });

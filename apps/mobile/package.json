@@ -10,7 +10,9 @@
     "export:web": "expo export --platform web",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "ios": "expo run:ios"
+    "ios": "expo run:ios",
+    "build:apk": "cd android && .\\gradlew.bat assembleRelease",
+    "build:apk:debug": "cd android && .\\gradlew.bat assembleDebug"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

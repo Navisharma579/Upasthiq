@@ -112,4 +112,38 @@ describe('Payroll Bank Salary Export (NEFT / RTGS / CSV)', () => {
     const body = res.json();
     expect(body.code).toBe('FORBIDDEN');
   });
+
+  it('allows finalizing, querying register by periodId, and reopening via unlock', async () => {
+    // 1. Query payslips for periodId
+    const payslipsRes = await app.inject({
+      method: 'GET',
+      url: `/v1/payroll/payslips?payrollPeriodId=${periodId}`,
+      headers: { authorization: `Bearer ${ownerSession.token}` },
+    });
+    expect(payslipsRes.statusCode).toBe(200);
+    const payslipsData = payslipsRes.json();
+    expect(payslipsData.items.length).toBeGreaterThan(0);
+    expect(payslipsData.items[0].payrollPeriodId).toBe(periodId);
+    expect(payslipsData.items[0].employee).toBeDefined();
+
+    // 2. Finalize period
+    const finalizeRes = await app.inject({
+      method: 'POST',
+      url: '/v1/payroll/finalize',
+      headers: { authorization: `Bearer ${ownerSession.token}` },
+      payload: { periodId },
+    });
+    expect(finalizeRes.statusCode).toBe(200);
+    expect(finalizeRes.json().period.status).toBe('finalized');
+
+    // 3. Unlock period
+    const unlockRes = await app.inject({
+      method: 'POST',
+      url: '/v1/payroll/unlock',
+      headers: { authorization: `Bearer ${ownerSession.token}` },
+      payload: { periodId, reason: 'Attendance regularized late' },
+    });
+    expect(unlockRes.statusCode).toBe(200);
+    expect(unlockRes.json().period.status).toBe('review');
+  });
 });

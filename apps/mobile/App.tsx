@@ -9,7 +9,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AttendanceLiveState, AttendancePolicy, AuditEvent, Employee, PunchEvent, PunchLocation, Session, WorkMode } from '@upasthiq/contracts';
-import { api, ApiError, clearToken, persistSession, restoreToken } from './src/api';
+import { api, ApiError, clearToken, getCached, persistSession, restoreSessionCache, restoreToken } from './src/api';
 import { initials, invitationToken, readableStatus, validateEmail, validateMfa, validatePassword, validatePhone } from './src/validation';
 import { availableWorkModes, durationLabel, formatTimer, locationInput, nextPunch, timeLabel } from './src/attendance';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -135,8 +135,11 @@ export default function App() {
 
 function WorkspaceApp() {
   const insets = useSafeAreaInsets();
-  const [session, setSession] = useState<Session | null>(null);
-  const [restoring, setRestoring] = useState(true);
+  const initialSession = getCached<Session>('/auth/me');
+  const cachedWorkspace = getCached<{ employee: Employee | null; live: AttendanceLiveState | null; policy: AttendancePolicy }>('/me/workspace');
+
+  const [session, setSession] = useState<Session | null>(() => initialSession ?? null);
+  const [restoring, setRestoring] = useState(!initialSession);
   const [startupError, setStartupError] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -146,8 +149,8 @@ function WorkspaceApp() {
   const contentScroll = useRef<ScrollView>(null);
   useEffect(() => { contentScroll.current?.scrollTo({ y: 0, animated: false }); }, [tab]);
 
-  const [profile, setProfile] = useState<Employee | null>(null);
-  const [live, setLive] = useState<AttendanceLiveState | null>(null);
+  const [profile, setProfile] = useState<Employee | null>(() => cachedWorkspace?.employee ?? null);
+  const [live, setLive] = useState<AttendanceLiveState | null>(() => cachedWorkspace?.live ?? null);
   const [timerSeconds, setTimerSeconds] = useState(0);
   const [breakTimerSeconds, setBreakTimerSeconds] = useState(0);
 
@@ -179,20 +182,20 @@ function WorkspaceApp() {
     return () => clearInterval(interval);
   }, [live]);
 
-  const [policy, setPolicy] = useState<AttendancePolicy | null>(null);
+  const [policy, setPolicy] = useState<AttendancePolicy | null>(() => cachedWorkspace?.policy ?? null);
   const [revision, setRevision] = useState(0);
   const actionLock = useRef(false);
   const refreshSequence = useRef(0);
   const [activity, setActivity] = useState<AuditEvent[]>([]);
-  const [workMode, setWorkMode] = useState<WorkMode>('office');
+  const [workMode, setWorkMode] = useState<WorkMode>(() => cachedWorkspace?.live?.activeWorkSession?.workMode ?? cachedWorkspace?.policy?.allowedModes[0] ?? 'office');
   const [pendingPunch, setPendingPunch] = useState<{ path: string; body: { workMode: WorkMode; client: 'mobile'; idempotencyKey: string; location?: PunchLocation } } | null>(null);
   const [confirmPunch, setConfirmPunch] = useState(false);
   const generation = useRef(0);
-  const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
-  const [phone, setPhone] = useState('');
-  const [address, setAddress] = useState('');
-  const [emergencyName, setEmergencyName] = useState('');
-  const [emergencyPhone, setEmergencyPhone] = useState('');
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(() => Boolean(cachedWorkspace));
+  const [phone, setPhone] = useState(() => cachedWorkspace?.employee?.phone ?? '');
+  const [address, setAddress] = useState(() => cachedWorkspace?.employee?.address ?? '');
+  const [emergencyName, setEmergencyName] = useState(() => cachedWorkspace?.employee?.emergencyContactName ?? '');
+  const [emergencyPhone, setEmergencyPhone] = useState(() => cachedWorkspace?.employee?.emergencyContactPhone ?? '');
   const [pendingBreak, setPendingBreak] = useState<{ path: string; key: string } | null>(null);
   const [mfaSecret, setMfaSecret] = useState('');
   const [mfaCode, setMfaCode] = useState('');
@@ -237,19 +240,26 @@ function WorkspaceApp() {
   }, [forgetSession, session]);
 
   const restoreSession = useCallback(async () => {
-    setRestoring(true);
+    const cached = await restoreSessionCache();
+    if (cached) {
+      setSession(cached);
+      setRestoring(false);
+    }
     setStartupError('');
     try {
       if (await restoreToken()) {
         const me = await api<Session>('/auth/me');
         setSession(me);
+        setRestoring(false);
         void registerPushNotificationToken();
+      } else if (!cached) {
+        setRestoring(false);
       }
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {
         try { await forgetSession(); } catch { setStartupError('Unable to remove session.'); }
       }
-      else setStartupError(caught instanceof Error ? caught.message : 'Unable to restore session.');
+      else if (!cached) setStartupError(caught instanceof Error ? caught.message : 'Unable to restore session.');
     } finally { setRestoring(false); }
   }, [forgetSession]);
 
@@ -277,10 +287,10 @@ function WorkspaceApp() {
     setBreakModalOpen(false);
   }, []);
 
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (isSilent = false) => {
     const currentGeneration = generation.current;
     const sequence = ++refreshSequence.current;
-    setRefreshing(true);
+    if (!isSilent) setRefreshing(true);
     setError('');
     try {
       const result = await api<{ employee: Employee | null; live: AttendanceLiveState | null; policy: AttendancePolicy }>('/me/workspace');
@@ -300,12 +310,15 @@ function WorkspaceApp() {
   }, [handleError]);
 
   useEffect(() => {
-    if (session && !session.mfaRequired) void loadWorkspace();
+    if (session && !session.mfaRequired) {
+      const hasWorkspace = Boolean(getCached('/me/workspace'));
+      void loadWorkspace(hasWorkspace);
+    }
   }, [session?.user.id, session?.company.id, session?.mfaRequired, loadWorkspace]);
 
   useEffect(() => {
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active' && !actionLock.current && session && !session.mfaRequired) void loadWorkspace();
+      if (state === 'active' && !actionLock.current && session && !session.mfaRequired) void loadWorkspace(true);
     });
     return () => listener.remove();
   }, [session, loadWorkspace]);

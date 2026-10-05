@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Asset, AssetInput, AssetStatus, Session } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface AssetsScreenProps {
@@ -29,9 +29,12 @@ export function AssetsScreen({ session, onError, onBack }: AssetsScreenProps) {
     isAdmin && !myEmployeeId ? 'all_assets' : 'my_assets'
   );
 
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [employees, setEmployees] = useState<{ id: string; firstName: string; lastName: string; employeeCode: string }[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedAssets = getCached<{ items: Asset[] }>('/assets')?.items;
+  const cachedEmployees = getCached<{ items: any[] }>('/employees')?.items;
+
+  const [assets, setAssets] = useState<Asset[]>(() => cachedAssets ?? []);
+  const [employees, setEmployees] = useState<{ id: string; firstName: string; lastName: string; employeeCode: string }[]>(() => cachedEmployees ?? []);
+  const [loading, setLoading] = useState(!cachedAssets);
   const [error, setError] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -57,7 +60,7 @@ export function AssetsScreen({ session, onError, onBack }: AssetsScreenProps) {
   async function loadData() {
     try {
       setError('');
-      setLoading(true);
+      if (!cachedAssets && assets.length === 0) setLoading(true);
       const res = await api<{ items: Asset[] }>('/assets');
       setAssets(res.items || []);
 
@@ -352,7 +355,7 @@ export function AssetsScreen({ session, onError, onBack }: AssetsScreenProps) {
       ) : null}
 
       {/* Loading */}
-      {loading ? (
+      {loading && assets.length === 0 ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={styles.loadingText}>Loading assets…</Text>
@@ -854,6 +857,7 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 8,
     paddingTop: 4,

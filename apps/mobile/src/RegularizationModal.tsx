@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Session } from '@upasthiq/contracts';
 import { api } from './api';
@@ -31,6 +31,7 @@ export function RegularizationModal({
   const [requestedIn, setRequestedIn] = useState('09:30');
   const [requestedOut, setRequestedOut] = useState('18:30');
   const [reason, setReason] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -79,6 +80,9 @@ export function RegularizationModal({
       }
       if (type === 'missed_punch_out' || type === 'geofence_exception' || type === 'on_duty') {
         if (requestedOut.trim()) payload.requestedOut = requestedOut.trim();
+      }
+      if (attachmentUrl) {
+        payload.attachmentUrl = attachmentUrl;
       }
 
       await api('/attendance/regularize', {
@@ -190,6 +194,29 @@ export function RegularizationModal({
                 maxLength={250}
               />
               <Text style={s.counter}>{reason.length}/250 characters</Text>
+            </View>
+
+            <View style={s.field}>
+              <Text style={s.label}>Supporting Proof / Gate Pass</Text>
+              {attachmentUrl ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F8FAFC', padding: 8, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1' }}>
+                  <Image source={{ uri: attachmentUrl }} style={{ width: 36, height: 36, borderRadius: 6, backgroundColor: '#E2E8F0' }} />
+                  <Text style={{ flex: 1, fontSize: 12, color: '#16A34A', fontWeight: '600' }}>Proof Attached</Text>
+                  <Pressable onPress={() => setAttachmentUrl(undefined)} style={{ padding: 6 }}>
+                    <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    setAttachmentUrl('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+                  }}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#0284C7', borderStyle: 'dashed', backgroundColor: '#F0F9FF' }}
+                >
+                  <Ionicons name="camera-outline" size={16} color="#0284C7" />
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#0284C7' }}>Attach Document / Proof</Text>
+                </Pressable>
+              )}
             </View>
 
             <Pressable

@@ -19,7 +19,7 @@ import type {
   LeaveType,
   Session,
 } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface LeavesScreenProps {
@@ -39,15 +39,24 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
     isEmployee ? 'my_leaves' : isApprover ? 'approvals' : isAdmin ? 'roster' : 'holidays'
   );
 
+  const cachedBalances = getCached<{ items: LeaveBalanceSummary[] }>('/leaves/balances')?.items;
+  const cachedTypes = getCached<{ items: LeaveType[] }>('/leaves/types')?.items;
+  const cachedMyRequests = getCached<{ items: LeaveRequest[] }>('/leaves/requests/mine')?.items;
+  const cachedTeamRequests = getCached<{ items: LeaveRequest[] }>('/leaves/requests')?.items;
+  const cachedRoster = getCached<{ items: LeaveRosterItem[] }>('/leaves/roster')?.items;
+  const cachedHolidays = getCached<{ items: CompanyHoliday[] }>('/holidays')?.items;
+
+  const hasCachedLeaves = Boolean(cachedBalances || cachedTypes || cachedMyRequests || cachedTeamRequests);
+
   // Core Data
-  const [balances, setBalances] = useState<LeaveBalanceSummary[]>([]);
-  const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
-  const [myRequests, setMyRequests] = useState<LeaveRequest[]>([]);
-  const [teamRequests, setTeamRequests] = useState<LeaveRequest[]>([]);
-  const [roster, setRoster] = useState<LeaveRosterItem[]>([]);
+  const [balances, setBalances] = useState<LeaveBalanceSummary[]>(() => cachedBalances ?? []);
+  const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>(() => cachedTypes ?? []);
+  const [myRequests, setMyRequests] = useState<LeaveRequest[]>(() => cachedMyRequests ?? []);
+  const [teamRequests, setTeamRequests] = useState<LeaveRequest[]>(() => cachedTeamRequests ?? []);
+  const [roster, setRoster] = useState<LeaveRosterItem[]>(() => cachedRoster ?? []);
   const [rosterSearch, setRosterSearch] = useState('');
-  const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [holidays, setHolidays] = useState<CompanyHoliday[]>(() => cachedHolidays ?? []);
+  const [loading, setLoading] = useState(!hasCachedLeaves);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
@@ -63,7 +72,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
 
   // Apply Leave Modal State
   const [applyModalOpen, setApplyModalOpen] = useState(false);
-  const [selectedTypeId, setSelectedTypeId] = useState('');
+  const [selectedTypeId, setSelectedTypeId] = useState(() => cachedTypes?.[0]?.id ?? '');
   const [dayType, setDayType] = useState<'full' | 'first_half' | 'second_half'>('full');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -83,7 +92,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
 
   async function loadData(isRefresh = false) {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!hasCachedLeaves && balances.length === 0 && myRequests.length === 0) setLoading(true);
     setError('');
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -481,7 +490,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
       </View>
 
       {/* Loading Indicator */}
-      {loading && !refreshing ? (
+      {loading && !refreshing && balances.length === 0 && myRequests.length === 0 && teamRequests.length === 0 && roster.length === 0 ? (
         <View style={localStyles.loadingContainer}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={localStyles.loadingText}>Loading leave records…</Text>
@@ -489,7 +498,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
       ) : null}
 
       {/* Tab 1: My Leaves */}
-      {!loading && tab === 'my_leaves' && (
+      {tab === 'my_leaves' && (
         <View style={{ gap: 18 }}>
           {/* Quick Apply Button */}
           {isEmployee && (
@@ -640,7 +649,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
       )}
 
       {/* Tab 2: Team Approvals (Managers & Super Admin) */}
-      {!loading && tab === 'approvals' && isApprover && (
+      {tab === 'approvals' && isApprover && (
         <View style={{ gap: 14 }}>
           {/* Subfilter (Pending vs All) */}
           <View style={localStyles.subFilterRow}>
@@ -805,7 +814,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
       )}
 
       {/* Tab 2.5: Company Balance Roster (Admins) */}
-      {!loading && tab === 'roster' && isAdmin && (
+      {tab === 'roster' && isAdmin && (
         <View style={{ gap: 14 }}>
           {/* Search box */}
           <View style={localStyles.searchBar}>
@@ -897,7 +906,7 @@ export function LeavesScreen({ session, onError, onBack }: LeavesScreenProps) {
       )}
 
       {/* Tab 3: Holidays */}
-      {!loading && tab === 'holidays' && (
+      {tab === 'holidays' && (
         <View style={{ gap: 12 }}>
           <Text style={localStyles.sectionHeading}>Upcoming Holidays</Text>
           {holidays.length === 0 ? (
@@ -1644,6 +1653,7 @@ const localStyles = StyleSheet.create({
   },
   requestActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     borderTopWidth: 1,
     borderColor: '#F1F5F9',
@@ -1663,6 +1673,7 @@ const localStyles = StyleSheet.create({
   },
   subFilterRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   subFilterPill: {
@@ -1719,6 +1730,7 @@ const localStyles = StyleSheet.create({
   },
   approvalButtonRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 2,
   },
@@ -1920,6 +1932,7 @@ const localStyles = StyleSheet.create({
   },
   modalActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 6,
     paddingBottom: 16,

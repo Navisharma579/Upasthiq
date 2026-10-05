@@ -7,6 +7,7 @@ import {
   LifeBuoy,
   MessageSquare,
   RefreshCw,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react';
@@ -34,6 +35,11 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [regularizations, setRegularizations] = useState<AttendanceRegularization[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
+
+  // Regularization multi-select & bulk actions
+  const [selectedRegIds, setSelectedRegIds] = useState<string[]>([]);
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [revokeSubmittingId, setRevokeSubmittingId] = useState<string | null>(null);
 
   // Action state
   const [decisionDrawer, setDecisionDrawer] = useState<{
@@ -115,6 +121,66 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
     t.raisedByName.toLowerCase().includes(searchTerm.toLowerCase()) ||
     t.category.toLowerCase().includes(searchTerm.toLowerCase())
   );
+
+  const pendingFilteredRegIds = filteredRegs.filter(r => r.status === 'pending').map(r => r.id);
+  const isAllRegsSelected = pendingFilteredRegIds.length > 0 && pendingFilteredRegIds.every(id => selectedRegIds.includes(id));
+
+  function toggleSelectAllRegs() {
+    if (isAllRegsSelected) {
+      setSelectedRegIds(prev => prev.filter(id => !pendingFilteredRegIds.includes(id)));
+    } else {
+      setSelectedRegIds(prev => Array.from(new Set([...prev, ...pendingFilteredRegIds])));
+    }
+  }
+
+  function toggleSelectReg(id: string) {
+    setSelectedRegIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  }
+
+  async function handleBulkDecideRegularizations(decision: 'approve' | 'reject') {
+    if (!selectedRegIds.length) return;
+    const actionLabel = decision === 'approve' ? 'approve' : 'reject';
+    const confirmed = window.confirm(`Are you sure you want to ${actionLabel} ${selectedRegIds.length} regularization request(s)?`);
+    if (!confirmed) return;
+    setBulkSubmitting(true);
+    try {
+      await api('/attendance/regularize/bulk-decide', {
+        method: 'POST',
+        body: {
+          ids: selectedRegIds,
+          decision,
+          reason: `Bulk ${actionLabel}d by Manager`,
+        },
+      });
+      setSuccessNotice(`Successfully ${actionLabel}d ${selectedRegIds.length} regularization request(s).`);
+      setSelectedRegIds([]);
+      await loadData();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBulkSubmitting(false);
+    }
+  }
+
+  async function handleRevokeRegularization(id: string) {
+    const reason = window.prompt('Enter reason for revoking this decision (attendance will be reverted):', 'Reverted by Manager');
+    if (reason === null) return;
+    setRevokeSubmittingId(id);
+    try {
+      await api(`/attendance/regularize/${id}/revoke`, {
+        method: 'POST',
+        body: {
+          reason: reason.trim() || 'Decision revoked by Manager',
+        },
+      });
+      setSuccessNotice('Regularization decision revoked. Attendance reverted successfully.');
+      await loadData();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setRevokeSubmittingId(null);
+    }
+  }
 
   async function handleConfirmDecision() {
     if (!decisionDrawer) return;
@@ -416,6 +482,55 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
       {/* TAB 2: ATTENDANCE REGULARIZATIONS */}
       {activeTab === 'regularizations' && (
         <div className="panel">
+          {/* Bulk Action Bar */}
+          {selectedRegIds.length > 0 && (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '12px 16px',
+              marginBottom: '16px',
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: '8px',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, color: '#1e40af', fontSize: '14px' }}>
+                <CheckCircle2 size={18} color="#2563eb" />
+                <span>{selectedRegIds.length} request(s) selected</span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  style={{ background: '#16a34a', borderColor: '#16a34a', padding: '6px 14px', fontSize: '13px' }}
+                  disabled={bulkSubmitting}
+                  onClick={() => handleBulkDecideRegularizations('approve')}
+                >
+                  <Check size={14} /> Approve Selected ({selectedRegIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ color: '#dc2626', borderColor: '#fca5a5', padding: '6px 14px', fontSize: '13px' }}
+                  disabled={bulkSubmitting}
+                  onClick={() => handleBulkDecideRegularizations('reject')}
+                >
+                  <X size={14} /> Reject Selected ({selectedRegIds.length})
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  style={{ padding: '6px 12px', fontSize: '13px' }}
+                  onClick={() => setSelectedRegIds([])}
+                >
+                  Clear Selection
+                </button>
+              </div>
+            </div>
+          )}
+
           {loading ? (
             <Loading label="Loading attendance regularization queue…" />
           ) : filteredRegs.length ? (
@@ -423,6 +538,16 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
               <table className="directory-table">
                 <thead>
                   <tr>
+                    <th style={{ width: '38px', textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={isAllRegsSelected}
+                        onChange={toggleSelectAllRegs}
+                        disabled={pendingFilteredRegIds.length === 0}
+                        title="Select all pending regularizations"
+                        style={{ cursor: 'pointer' }}
+                      />
+                    </th>
                     <th>Employee</th>
                     <th>Date</th>
                     <th>Type</th>
@@ -435,6 +560,18 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
                 <tbody>
                   {filteredRegs.map(reg => (
                     <tr key={reg.id}>
+                      <td style={{ textAlign: 'center' }}>
+                        {reg.status === 'pending' ? (
+                          <input
+                            type="checkbox"
+                            checked={selectedRegIds.includes(reg.id)}
+                            onChange={() => toggleSelectReg(reg.id)}
+                            style={{ cursor: 'pointer' }}
+                          />
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)' }}>-</span>
+                        )}
+                      </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'var(--navy-light, #1e3a8a)', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: '12px' }}>
@@ -459,10 +596,22 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
                         <div>Out: <strong>{reg.requestedOut || '18:00'} IST</strong></div>
                       </td>
                       <td style={{ maxWidth: '240px', fontSize: '13px', color: 'var(--text-primary)' }}>
-                        {reg.reason}
+                        <div>{reg.reason}</div>
+                        {reg.attachmentUrl && (
+                          <div style={{ marginTop: '4px' }}>
+                            <a
+                              href={reg.attachmentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: '#2563eb', fontWeight: 600, textDecoration: 'underline' }}
+                            >
+                              📎 View Attached Proof
+                            </a>
+                          </div>
+                        )}
                       </td>
                       <td>
-                        <span className={`badge badge-${reg.status === 'approved' ? 'active' : reg.status === 'rejected' ? 'error' : 'warning'}`}>
+                        <span className={`badge badge-${reg.status === 'approved' ? 'active' : reg.status === 'rejected' ? 'error' : reg.status === 'cancelled' ? 'neutral' : 'warning'}`}>
                           {humanize(reg.status)}
                         </span>
                       </td>
@@ -498,9 +647,25 @@ export function ApprovalsHub({ session: _session }: ApprovalsHubProps) {
                               <X size={13} /> Reject
                             </button>
                           </div>
+                        ) : reg.status === 'approved' || reg.status === 'rejected' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                              {reg.decisionReason || 'Decision recorded'}
+                            </span>
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ padding: '2px 8px', fontSize: '11px', color: '#b45309', borderColor: '#fde68a', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                              onClick={() => handleRevokeRegularization(reg.id)}
+                              disabled={revokeSubmittingId === reg.id}
+                              title="Revert this decision and restore previous attendance status"
+                            >
+                              <RotateCcw size={11} /> {revokeSubmittingId === reg.id ? 'Revoking…' : 'Revoke'}
+                            </button>
+                          </div>
                         ) : (
-                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                            {reg.decisionReason || 'Decision recorded'}
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                            Cancelled
                           </span>
                         )}
                       </td>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { Session } from '@upasthiq/contracts';
-import { api } from './api';
+import { api, getCached } from './api';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
@@ -93,13 +93,16 @@ export function WorkspaceTools({ session, onError }: { session: Session; onError
 }
 
 function ResourceScreen({ screen, session, onError }: { screen: ScreenSpec; session: Session; onError: (e: unknown) => Promise<void> }) {
-  const [rows, setRows] = useState<Row[]>([]);
-  const [total, setTotal] = useState(0);
+  const initialCached = getCached<Row>(screen.path);
+  const initialItems = initialCached ? (screen.collection ? initialCached[screen.collection] : initialCached.items ?? initialCached) : undefined;
+
+  const [rows, setRows] = useState<Row[]>(() => (Array.isArray(initialItems) ? initialItems as Row[] : initialItems ? [initialItems as Row] : []));
+  const [total, setTotal] = useState(() => (typeof initialCached?.total === 'number' ? initialCached.total : Array.isArray(initialItems) ? initialItems.length : 0));
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [revision, setRevision] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [form, setForm] = useState<{ action: ActionSpec; row?: Row } | null>(null);
@@ -110,11 +113,21 @@ function ResourceScreen({ screen, session, onError }: { screen: ScreenSpec; sess
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     let active = true;
-    setLoading(true); setError(''); setRows([]);
     const params = new URLSearchParams();
     if (screen.paged) { params.set('page', String(page)); params.set('limit', '20'); }
     if (screen.search && query) params.set('search', query);
-    api<Row>(`${screen.path}${params.size ? `?${params}` : ''}`).then(result => {
+    const targetUrl = `${screen.path}${params.size ? `?${params}` : ''}`;
+    const cached = getCached<Row>(targetUrl);
+    if (cached) {
+      const items = screen.collection ? cached[screen.collection] : cached.items ?? cached;
+      setRows(Array.isArray(items) ? items as Row[] : [items as Row]);
+      setTotal(typeof cached.total === 'number' ? cached.total : Array.isArray(items) ? items.length : 1);
+      setLoading(false);
+    } else {
+      setLoading(rows.length === 0);
+    }
+    setError('');
+    api<Row>(targetUrl).then(result => {
       if (!active) return;
       const items = screen.collection ? result[screen.collection] : result.items ?? result;
       setRows(Array.isArray(items) ? items as Row[] : [items as Row]);
@@ -137,7 +150,7 @@ function ResourceScreen({ screen, session, onError }: { screen: ScreenSpec; sess
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {message ? <Text accessibilityLiveRegion="polite" style={styles.success}>{message}</Text> : null}
     {visibleActions(screen, session).map(a => <Button key={a.label} title={a.label} onPress={() => setForm({ action: a })} />)}
-    {loading ? <ActivityIndicator accessibilityLabel="Loading records" /> : !rows.length && !error ? <Text style={styles.muted}>No records to display.</Text> : rows.map((row, index) => <View style={styles.card} key={String(row.id ?? index)}>
+    {loading && !rows.length ? <ActivityIndicator accessibilityLabel="Loading records" /> : !rows.length && !error ? <Text style={styles.muted}>No records to display.</Text> : rows.map((row, index) => <View style={styles.card} key={String(row.id ?? index)}>
       {screen.columns.filter(k => row[k] !== undefined).map(k => <View key={k}><Text style={styles.label}>{label(k)}</Text><Text selectable style={styles.value}>{display(row[k])}</Text></View>)}
       {screen.id === 'helpdesk' && <Button title="Read replies" onPress={() => void showThread(row)} />}
       {screen.id === 'payslips' && <Button title={exporting ? 'Preparing PDF…' : 'Save or share payslip PDF'} disabled={exporting} onPress={() => {

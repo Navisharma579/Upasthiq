@@ -15,7 +15,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import type { Session, TaxDeclaration as Declaration } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { computeTaxComparison, formatINR } from '../tax';
 import { palette } from '../ui';
 
@@ -34,9 +34,13 @@ export function TaxScreen({ session, onError, onBack }: TaxScreenProps) {
   // Financial Year Selection
   const [financialYear, setFinancialYear] = useState('2026-2027');
 
+  const cachedDeclarations = getCached<{ items: Declaration[] }>('/me/tax-declarations')?.items;
+  const initialCurrent = cachedDeclarations?.find((item) => item.financialYear === financialYear);
+
   // Form State
-  const [grossAnnualSalary, setGrossAnnualSalary] = useState(750000);
-  const [regime, setRegime] = useState<'new' | 'old'>('new');
+  const [grossAnnualSalary, setGrossAnnualSalary] = useState(() => initialCurrent?.grossAnnualSalary ?? 750000);
+  const [regime, setRegime] = useState<'new' | 'old'>(() => initialCurrent?.regime ?? 'new');
+  const [loading, setLoading] = useState(!cachedDeclarations);
 
   // Section 80C
   const [epfContribution, setEpfContribution] = useState(36000);
@@ -60,7 +64,6 @@ export function TaxScreen({ session, onError, onBack }: TaxScreenProps) {
   const [educationLoanInterest, setEducationLoanInterest] = useState(0);
 
   // Sync & Server state
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [version, setVersion] = useState(0);
@@ -99,7 +102,7 @@ export function TaxScreen({ session, onError, onBack }: TaxScreenProps) {
   useEffect(() => {
     let active = true;
     async function loadData() {
-      setLoading(true);
+      if (!cachedDeclarations) setLoading(true);
       try {
         const res = await api<{ items: Declaration[] }>('/me/tax-declarations');
         if (!active) return;
@@ -470,7 +473,7 @@ export function TaxScreen({ session, onError, onBack }: TaxScreenProps) {
       ) : null}
 
       {/* Loading state */}
-      {loading ? (
+      {loading && !cachedDeclarations ? (
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={styles.loadingText}>Fetching tax declaration data…</Text>
@@ -1338,6 +1341,7 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 12,
     marginTop: 4,
   },

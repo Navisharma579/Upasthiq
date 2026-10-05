@@ -3,14 +3,18 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
+  Calendar,
   CheckCircle2,
   Download,
   FileSpreadsheet,
   FileText,
   Lock,
   Percent,
+  Play,
   Printer,
   RefreshCw,
+  Unlock,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -43,6 +47,15 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
   const [notice, setNotice] = useState('');
   const [calculating, setCalculating] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
+
+  // Period Register & Run Modal State
+  const [calculateModalOpen, setCalculateModalOpen] = useState(false);
+  const [calcMonth, setCalcMonth] = useState(new Date().getMonth() === 0 ? 12 : new Date().getMonth());
+  const [calcYear, setCalcYear] = useState(new Date().getFullYear());
+  const [selectedPeriodForRegister, setSelectedPeriodForRegister] = useState<PayrollPeriod | null>(null);
+  const [periodPayslips, setPeriodPayslips] = useState<Payslip[]>([]);
+  const [loadingPeriodPayslips, setLoadingPeriodPayslips] = useState(false);
+  const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
   async function loadData() {
     setLoading(true);
@@ -109,6 +122,38 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
       setError(messageOf(err));
     } finally {
       setFinalizing(false);
+    }
+  }
+
+  async function handleUnlock(periodId: string) {
+    const reason = window.prompt('Enter reason for unlocking this payroll period:', 'Attendance adjustment needed');
+    if (reason === null) return;
+    setUnlockingId(periodId);
+    setError('');
+    try {
+      await api('/payroll/unlock', {
+        method: 'POST',
+        body: { periodId, reason: reason.trim() || undefined },
+      });
+      setNotice('Payroll period unlocked and reopened for review. Attendance unfreezed.');
+      await loadData();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setUnlockingId(null);
+    }
+  }
+
+  async function handleViewRegister(period: PayrollPeriod) {
+    setSelectedPeriodForRegister(period);
+    setLoadingPeriodPayslips(true);
+    try {
+      const res = await api<{ items: Payslip[] }>(`/payroll/payslips?payrollPeriodId=${period.id}&limit=500`);
+      setPeriodPayslips(res.items || []);
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setLoadingPeriodPayslips(false);
     }
   }
 
@@ -522,6 +567,13 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
             <div style={{ display: 'flex', gap: '8px' }}>
               <button
                 type="button"
+                className="button button-secondary"
+                onClick={() => setCalculateModalOpen(true)}
+              >
+                <Calendar size={14} /> Select Month / Year
+              </button>
+              <button
+                type="button"
                 className="button button-primary"
                 disabled={calculating}
                 onClick={() => {
@@ -567,6 +619,15 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            style={{ padding: '4px 8px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                            onClick={() => handleViewRegister(period)}
+                            title="View individual employee salary records"
+                          >
+                            <Users size={13} /> View Register
+                          </button>
                           {period.status !== 'finalized' && period.status !== 'published' ? (
                             <>
                               <button
@@ -589,9 +650,21 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
                               </button>
                             </>
                           ) : (
-                            <span style={{ fontSize: '12px', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <Lock size={13} /> Finalized
-                            </span>
+                            <>
+                              <span style={{ fontSize: '12px', color: '#16a34a', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                <Lock size={13} /> Finalized
+                              </span>
+                              <button
+                                type="button"
+                                className="button button-secondary"
+                                style={{ padding: '4px 8px', fontSize: '12px', color: '#b45309', borderColor: '#fde68a', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                disabled={unlockingId === period.id}
+                                onClick={() => handleUnlock(period.id)}
+                                title="Reopen finalized period to make adjustments"
+                              >
+                                <Unlock size={13} /> {unlockingId === period.id ? 'Unlocking…' : 'Unlock'}
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -612,21 +685,151 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
           ) : (
             <Empty
               title="No payroll periods created yet"
-              description="Click 'Calculate Current Month' to initiate your organization's first automated salary computation cycle."
+              description="Click 'Calculate Current Month' or 'Select Month / Year' to initiate your organization's automated salary computation cycle."
               action={
-                <button
-                  type="button"
-                  className="button button-primary"
-                  disabled={calculating}
-                  onClick={() => {
-                    const now = new Date();
-                    handleCalculate(now.getMonth() + 1, now.getFullYear());
-                  }}
-                >
-                  Initiate Payroll Cycle
-                </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={calculating}
+                    onClick={() => {
+                      const now = new Date();
+                      handleCalculate(now.getMonth() + 1, now.getFullYear());
+                    }}
+                  >
+                    Initiate Current Month
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => setCalculateModalOpen(true)}
+                  >
+                    Select Month / Year
+                  </button>
+                </div>
               }
             />
+          )}
+
+          {/* CALCULATE PERIOD MODAL */}
+          {calculateModalOpen && (
+            <Drawer
+              title="Run Monthly Payroll Cycle"
+              subtitle="Select month and year to calculate attendance, deductions, and prorated salaries"
+              close={() => setCalculateModalOpen(false)}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '400px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Month</label>
+                  <select
+                    className="text-input"
+                    value={calcMonth}
+                    onChange={e => setCalcMonth(Number(e.target.value))}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  >
+                    {monthNames.map((name, idx) => idx > 0 && (
+                      <option key={idx} value={idx}>{name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Year</label>
+                  <select
+                    className="text-input"
+                    value={calcYear}
+                    onChange={e => setCalcYear(Number(e.target.value))}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  >
+                    {[2024, 2025, 2026, 2027].map(yr => (
+                      <option key={yr} value={yr}>{yr}</option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={calculating}
+                    onClick={async () => {
+                      setCalculateModalOpen(false);
+                      await handleCalculate(calcMonth, calcYear);
+                    }}
+                  >
+                    <Play size={14} /> {calculating ? 'Processing…' : `Compute ${monthNames[calcMonth]} ${calcYear}`}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => setCalculateModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </Drawer>
+          )}
+
+          {/* PERIOD REGISTER / EMPLOYEE LIST DRAWER */}
+          {selectedPeriodForRegister && (
+            <Drawer
+              title={`Payroll Register — ${monthNames[selectedPeriodForRegister.month]} ${selectedPeriodForRegister.year}`}
+              subtitle={`Status: ${selectedPeriodForRegister.status.toUpperCase()} · Gross: ${formatCurrency(selectedPeriodForRegister.totalGross)} · Net: ${formatCurrency(selectedPeriodForRegister.totalNet)}`}
+              close={() => setSelectedPeriodForRegister(null)}
+            >
+              {loadingPeriodPayslips ? (
+                <Loading label="Loading employee payroll register…" />
+              ) : periodPayslips.length > 0 ? (
+                <div className="table-scroll">
+                  <table className="directory-table">
+                    <thead>
+                      <tr>
+                        <th>Employee</th>
+                        <th>Payable / Cal</th>
+                        <th>LOP</th>
+                        <th>Overtime</th>
+                        <th>Gross</th>
+                        <th>Deductions</th>
+                        <th>Net Payable</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {periodPayslips.map(ps => (
+                        <tr key={ps.id}>
+                          <td>
+                            <strong>{ps.employee ? `${ps.employee.firstName} ${ps.employee.lastName}` : ps.employeeId}</strong>
+                            <div className="quiet-note">{ps.employee?.employeeCode} · {ps.employee?.department}</div>
+                          </td>
+                          <td>{ps.payableDays} / {ps.calendarDays}d</td>
+                          <td style={{ color: ps.lopDays > 0 ? '#dc2626' : 'var(--text-muted)', fontWeight: ps.lopDays > 0 ? 600 : 400 }}>
+                            {ps.lopDays}d
+                          </td>
+                          <td>{ps.overtimeMinutes ? `${Math.round(ps.overtimeMinutes / 60)}h` : '0h'}</td>
+                          <td style={{ fontWeight: 600 }}>{formatCurrency(ps.grossSalary)}</td>
+                          <td style={{ color: '#dc2626' }}>{formatCurrency(ps.totalDeductions)}</td>
+                          <td style={{ fontWeight: 700, color: '#16a34a' }}>{formatCurrency(ps.netPayable)}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="button button-secondary"
+                              style={{ padding: '3px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              onClick={() => setSelectedPayslip(ps)}
+                            >
+                              <FileText size={12} /> Payslip
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty
+                  title="No payslips generated for this cycle"
+                  description="Click 'Re-Calculate' to generate employee records."
+                />
+              )}
+            </Drawer>
           )}
         </section>
       )}

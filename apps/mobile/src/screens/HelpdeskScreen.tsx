@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Session, Ticket, TicketCategory, TicketComment, TicketStatus } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface HelpdeskScreenProps {
@@ -36,9 +36,11 @@ export function HelpdeskScreen({ session, onError, onBack }: HelpdeskScreenProps
   const currentRole = session.user.role;
   const isManager = ['owner', 'hr'].includes(currentRole);
 
+  const cachedTickets = getCached<{ items: Ticket[] }>('/tickets?limit=50')?.items;
+
   // Data state
-  const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [tickets, setTickets] = useState<Ticket[]>(() => cachedTickets ?? []);
+  const [loading, setLoading] = useState(!cachedTickets);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
@@ -66,7 +68,7 @@ export function HelpdeskScreen({ session, onError, onBack }: HelpdeskScreenProps
 
   async function loadTickets(isRefresh = false) {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!cachedTickets && tickets.length === 0) setLoading(true);
     setError('');
 
     try {
@@ -309,7 +311,7 @@ export function HelpdeskScreen({ session, onError, onBack }: HelpdeskScreenProps
       </ScrollView>
 
       {/* Loading Indicator */}
-      {loading && !refreshing ? (
+      {loading && !refreshing && tickets.length === 0 ? (
         <View style={localStyles.loadingContainer}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={localStyles.loadingText}>Loading support tickets…</Text>
@@ -317,8 +319,7 @@ export function HelpdeskScreen({ session, onError, onBack }: HelpdeskScreenProps
       ) : null}
 
       {/* Tickets List */}
-      {!loading && (
-        <View style={{ gap: 12 }}>
+      <View style={{ gap: 12 }}>
           {tickets.length === 0 ? (
             <View style={localStyles.emptyCard}>
               <Ionicons name="chatbubbles-outline" size={32} color={palette.muted} />
@@ -395,7 +396,7 @@ export function HelpdeskScreen({ session, onError, onBack }: HelpdeskScreenProps
             })
           )}
         </View>
-      )}
+
 
       {/* Raise Ticket Modal */}
       <Modal
@@ -1016,6 +1017,7 @@ const localStyles = StyleSheet.create({
   },
   modalActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 8,
     paddingBottom: 16,

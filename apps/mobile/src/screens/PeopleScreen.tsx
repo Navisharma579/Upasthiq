@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Employee, Role, Session, Shift } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface PeopleScreenProps {
@@ -27,10 +27,13 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
   const isAdmin = ['owner', 'hr'].includes(currentRole);
   const isSuperAdmin = currentRole === 'owner';
 
+  const cachedEmployees = getCached<{ items: Employee[] }>('/employees')?.items;
+  const cachedShifts = getCached<{ items: Shift[] }>('/employees/shifts')?.items;
+
   // Data State
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [shifts, setShifts] = useState<Shift[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [employees, setEmployees] = useState<Employee[]>(() => cachedEmployees ?? []);
+  const [shifts, setShifts] = useState<Shift[]>(() => cachedShifts ?? []);
+  const [loading, setLoading] = useState(!cachedEmployees);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
@@ -66,7 +69,7 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
 
   async function loadEmployees(isRefresh = false) {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!cachedEmployees && employees.length === 0) setLoading(true);
     setError('');
 
     try {
@@ -363,7 +366,7 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
       )}
 
       {/* Loading Indicator */}
-      {loading && !refreshing ? (
+      {loading && !refreshing && employees.length === 0 ? (
         <View style={localStyles.loadingContainer}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={localStyles.loadingText}>Loading colleagues…</Text>
@@ -371,8 +374,7 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
       ) : null}
 
       {/* Employees Grid / Cards */}
-      {!loading && (
-        <View style={{ gap: 12 }}>
+      <View style={{ gap: 12 }}>
           {filteredEmployees.length === 0 ? (
             <View style={localStyles.emptyCard}>
               <Ionicons name="people-outline" size={32} color={palette.muted} />
@@ -470,7 +472,6 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
             })
           )}
         </View>
-      )}
 
       {/* Employee Details Modal */}
       <Modal
@@ -1022,6 +1023,7 @@ const localStyles = StyleSheet.create({
   },
   empActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     borderTopWidth: 1,
     borderColor: '#F1F5F9',
@@ -1155,6 +1157,7 @@ const localStyles = StyleSheet.create({
   },
   modalActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 8,
     paddingBottom: 16,

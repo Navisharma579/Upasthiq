@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { CompanyHoliday, Session } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface HolidaysScreenProps {
@@ -20,8 +20,9 @@ interface HolidaysScreenProps {
 }
 
 export function HolidaysScreen({ session, onError, onBack }: HolidaysScreenProps) {
-  const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedHolidays = getCached<{ items: CompanyHoliday[] }>('/holidays')?.items;
+  const [holidays, setHolidays] = useState<CompanyHoliday[]>(() => cachedHolidays ?? []);
+  const [loading, setLoading] = useState(!cachedHolidays);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<'all' | 'mandatory' | 'floating' | 'upcoming'>('all');
   const [optedFloatingIds, setOptedFloatingIds] = useState<string[]>([]);
@@ -275,7 +276,7 @@ export function HolidaysScreen({ session, onError, onBack }: HolidaysScreenProps
       ) : null}
 
       {/* Loading indicator */}
-      {loading ? (
+      {loading && holidays.length === 0 ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={styles.loadingText}>Loading company holiday calendar…</Text>

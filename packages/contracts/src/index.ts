@@ -25,6 +25,7 @@ export interface EmployeeInput {
   bankName?: string;
   panNumber?: string;
   uanNumber?: string;
+  monthlySalary?: number;
   role?: Role;
   password?: string;
 }
@@ -68,6 +69,8 @@ export interface AttendancePolicy {
   maxAccuracyMeters?: number;
   maxStaleSeconds?: number;
   paidBreakMinutes?: number;
+  maxPastDaysAllowed?: number;
+  maxMonthlyRegularizations?: number;
   version?: number;
   active: boolean;
 }
@@ -217,6 +220,7 @@ export interface AttendanceRegularizationInput {
   requestedIn?: string;
   requestedOut?: string;
   reason: string;
+  attachmentUrl?: string;
 }
 
 export interface AttendanceRegularization extends AttendanceRegularizationInput {
@@ -241,6 +245,19 @@ export interface AttendanceRegularization extends AttendanceRegularizationInput 
 export interface RegularizationDecisionInput {
   decision: 'approve' | 'reject';
   reason?: string;
+}
+
+export interface BulkRegularizationDecisionInput {
+  ids: string[];
+  decision: 'approve' | 'reject';
+  reason?: string;
+}
+
+export interface RegularizationQuota {
+  usedThisMonth: number;
+  maxAllowedPerMonth: number;
+  remainingThisMonth: number;
+  maxDaysWindow: number;
 }
 
 export interface LeaveType {
@@ -372,6 +389,7 @@ export interface Payslip {
   totalDeductions: number;
   netPayable: number;
   publishedAt?: string;
+  employee?: Partial<Employee>;
 }
 
 export interface NotificationOutboxRecord {

@@ -14,7 +14,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import type { PayrollPeriod, Payslip, Session } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { payslipHtml } from '../payslip';
 import { palette } from '../ui';
 
@@ -39,10 +39,14 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
     isEmployee ? 'my_payslips' : 'payroll_runs'
   );
 
+  const cachedPayslips = getCached<{ items: Payslip[] }>('/payroll/payslips')?.items;
+  const cachedPeriods = getCached<{ items: PayrollPeriod[] }>('/payroll/periods')?.items;
+  const hasCachedPayroll = Boolean(cachedPayslips || cachedPeriods);
+
   // Data state
-  const [payslips, setPayslips] = useState<Payslip[]>([]);
-  const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [payslips, setPayslips] = useState<Payslip[]>(() => cachedPayslips ?? []);
+  const [periods, setPeriods] = useState<PayrollPeriod[]>(() => cachedPeriods ?? []);
+  const [loading, setLoading] = useState(!hasCachedPayroll);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
@@ -63,7 +67,7 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
 
   async function loadData(isRefresh = false) {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!hasCachedPayroll && payslips.length === 0 && periods.length === 0) setLoading(true);
     setError('');
 
     try {
@@ -269,7 +273,7 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
       )}
 
       {/* Loading Indicator */}
-      {loading && !refreshing ? (
+      {loading && !refreshing && payslips.length === 0 && periods.length === 0 ? (
         <View style={localStyles.loadingContainer}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={localStyles.loadingText}>Loading payroll records…</Text>
@@ -277,7 +281,7 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
       ) : null}
 
       {/* Tab 1: My Payslips */}
-      {!loading && tab === 'my_payslips' && (
+      {tab === 'my_payslips' && (
         <View style={{ gap: 16 }}>
           {/* Latest Payslip Hero Card */}
           {latestPayslip ? (
@@ -421,7 +425,7 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
       )}
 
       {/* Tab 2: Payroll Cycles (Admin only) */}
-      {!loading && tab === 'payroll_runs' && isAdmin && (
+      {tab === 'payroll_runs' && isAdmin && (
         <View style={{ gap: 14 }}>
           {/* Action to Run Payroll */}
           <Pressable
@@ -837,6 +841,7 @@ const localStyles = StyleSheet.create({
   },
   tabBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     backgroundColor: '#EEF2F6',
     borderRadius: 12,
     padding: 4,
@@ -984,6 +989,7 @@ const localStyles = StyleSheet.create({
   },
   heroActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
   },
   heroSecondaryBtn: {
@@ -1061,6 +1067,7 @@ const localStyles = StyleSheet.create({
   },
   historyActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     borderTopWidth: 1,
     borderColor: '#F1F5F9',
@@ -1330,6 +1337,7 @@ const localStyles = StyleSheet.create({
   },
   modalActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 6,
     paddingBottom: 16,

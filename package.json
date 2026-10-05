@@ -17,6 +17,8 @@
     "test:e2e": "playwright test",
     "start": "npm run start -w @upasthiq/api",
     "build": "npm run build -w @upasthiq/web",
+    "build:apk": "npm run build:apk -w @upasthiq/mobile",
+    "build:apk:debug": "npm run build:apk:debug -w @upasthiq/mobile",
     "lint": "eslint apps packages --max-warnings 0"
   },
   "devDependencies": {

@@ -14,6 +14,9 @@ interface AttendanceCalendarProps {
   onRegularize?: (date: string) => void;
   onInspect?: (employeeId: string, date: string) => void;
   isManager?: boolean;
+  employees?: Array<{ id: string; firstName: string; lastName: string; employeeCode: string; department?: string }>;
+  selectedEmployeeId?: string;
+  onSelectEmployee?: (employeeId: string) => void;
 }
 
 interface DayData {
@@ -27,13 +30,31 @@ interface DayData {
   status: 'present' | 'late' | 'half_day' | 'absent' | 'on_leave' | 'holiday' | 'weekend' | 'future';
 }
 
-export function AttendanceCalendar({ session, onRegularize, onInspect, isManager: _isManager }: AttendanceCalendarProps) {
-  const [currentYear, setCurrentYear] = useState(2026);
-  const [currentMonth, setCurrentMonth] = useState(9); // September (1-indexed)
+export function AttendanceCalendar({
+  session,
+  onRegularize,
+  onInspect,
+  isManager = false,
+  employees = [],
+  selectedEmployeeId,
+  onSelectEmployee,
+}: AttendanceCalendarProps) {
+  const now = new Date();
+  const [currentYear, setCurrentYear] = useState(now.getFullYear());
+  const [currentMonth, setCurrentMonth] = useState(now.getMonth() + 1); // 1-indexed
+  const [internalEmployeeId, setInternalEmployeeId] = useState<string>(selectedEmployeeId || session?.user.employeeId || '');
   const [attendanceRecords, setAttendanceRecords] = useState<DailyAttendance[]>([]);
   const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
   const [_loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayData | null>(null);
+
+  useEffect(() => {
+    if (selectedEmployeeId !== undefined) {
+      setInternalEmployeeId(selectedEmployeeId);
+    }
+  }, [selectedEmployeeId]);
+
+  const activeEmployeeId = internalEmployeeId || session?.user.employeeId || (employees.length > 0 ? employees[0].id : '');
 
   const monthNames = [
     '', 'January', 'February', 'March', 'April', 'May', 'June',
@@ -46,8 +67,16 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
     const lastDay = new Date(currentYear, currentMonth, 0).getDate();
     const endStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
+    const query = new URLSearchParams();
+    query.set('from', startStr);
+    query.set('to', endStr);
+    query.set('limit', '100');
+    if (activeEmployeeId) {
+      query.set('employeeId', activeEmployeeId);
+    }
+
     Promise.all([
-      api<{ items: DailyAttendance[]; total: number }>(`/attendance/history?limit=100`).catch(() => ({ items: [], total: 0 })),
+      api<{ items: DailyAttendance[]; total: number }>(`/attendance/history?${query.toString()}`).catch(() => ({ items: [], total: 0 })),
       api<{ items: CompanyHoliday[]; total: number }>('/holidays').catch(() => ({ items: [], total: 0 })),
     ])
       .then(([attRes, holRes]) => {
@@ -57,7 +86,7 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
         setHolidays(holRes.items);
       })
       .finally(() => setLoading(false));
-  }, [currentYear, currentMonth]);
+  }, [currentYear, currentMonth, activeEmployeeId]);
 
   function prevMonth() {
     if (currentMonth === 1) {
@@ -239,14 +268,40 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
             className="button button-ghost"
             style={{ fontSize: '12px', height: '28px', padding: '0 8px' }}
             onClick={() => {
-              setCurrentYear(2026);
-              setCurrentMonth(9);
+              const d = new Date();
+              setCurrentYear(d.getFullYear());
+              setCurrentMonth(d.getMonth() + 1);
               setSelectedDay(null);
             }}
           >
             Today
           </button>
         </div>
+
+        {/* Manager Employee Selector */}
+        {isManager && employees.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--surface-muted, #f8fafc)', padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--border)' }}>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Employee:</span>
+            <select
+              value={activeEmployeeId}
+              onChange={(e) => {
+                setInternalEmployeeId(e.target.value);
+                onSelectEmployee?.(e.target.value);
+                setSelectedDay(null);
+              }}
+              style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--bg)', fontSize: '13px', fontWeight: 600 }}
+            >
+              {session?.user.employeeId && (
+                <option value={session.user.employeeId}>👤 My Attendance ({session.user.name})</option>
+              )}
+              {employees.map(emp => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.firstName} {emp.lastName} ({emp.employeeCode}) {emp.department ? `· ${emp.department}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Status Legend Pills */}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -498,14 +553,14 @@ export function AttendanceCalendar({ session, onRegularize, onInspect, isManager
                 </button>
               )}
 
-              {selectedDay.attendance && onInspect && session?.user.employeeId && (
+              {selectedDay.attendance && onInspect && (
                 <button
                   type="button"
                   className="button button-secondary"
-                  onClick={() => onInspect(selectedDay.attendance!.employeeId || session.user.employeeId!, selectedDay.dateStr)}
+                  onClick={() => onInspect(selectedDay.attendance!.employeeId || activeEmployeeId || session?.user.employeeId || '', selectedDay.dateStr)}
                   style={{ width: '100%', justifyContent: 'center' }}
                 >
-                  <Eye size={15} /> Detailed Audit Trail
+                  <Eye size={15} /> Detailed Audit Trail & GPS Map
                 </button>
               )}
             </div>

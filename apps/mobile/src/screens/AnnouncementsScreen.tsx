@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { Announcement, AnnouncementInput, Session } from '@upasthiq/contracts';
-import { api } from '../api';
+import { api, getCached } from '../api';
 import { palette } from '../ui';
 
 interface AnnouncementsScreenProps {
@@ -24,8 +24,9 @@ interface AnnouncementsScreenProps {
 export function AnnouncementsScreen({ session, onError, onBack }: AnnouncementsScreenProps) {
   const isAdmin = ['owner', 'hr'].includes(session.user.role);
 
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedAnnouncements = getCached<{ items: Announcement[] }>('/announcements')?.items;
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() => cachedAnnouncements ?? []);
+  const [loading, setLoading] = useState(!cachedAnnouncements);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
@@ -267,7 +268,7 @@ export function AnnouncementsScreen({ session, onError, onBack }: AnnouncementsS
       ) : null}
 
       {/* Announcements List */}
-      {loading ? (
+      {loading && announcements.length === 0 ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="large" color={palette.primary} />
           <Text style={styles.loadingText}>Loading bulletins…</Text>
