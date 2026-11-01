@@ -556,7 +556,7 @@ export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProp
       </div>
 
       {/* 4. Leave Balances & Latest Payslip Dual Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '20px' }}>
         {/* Leave Balances Card */}
         <section className="panel" style={{ padding: '24px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
@@ -575,7 +575,7 @@ export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProp
             </button>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 95px), 1fr))', gap: '12px' }}>
             {leaveBalances.map(lb => (
               <div
                 key={lb.leaveTypeId}

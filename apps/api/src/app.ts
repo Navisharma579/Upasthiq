@@ -981,8 +981,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (targetRole !== 'employee' && actor.membership.role !== 'owner') {
         throw new ApiError(403, 'FORBIDDEN_ROLE', 'Only Super Admin can assign Sub-Admin or Manager roles.');
       }
-      validateEmployee(state, actor.membership.companyId, body);
-      const employee: Employee = { ...body, id: randomUUID(), companyId: actor.membership.companyId, version: 1, createdAt: now(), updatedAt: now() };
+      validateEmployee(state, actor.membership.companyId, body as EmployeeInput);
+      const employee: Employee = { ...body, id: randomUUID(), companyId: actor.membership.companyId, version: 1, createdAt: now(), updatedAt: now() } as Employee;
       state.employees.push(employee);
 
       if (userPassword) {
@@ -1034,7 +1034,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const employee = employeeById(state, actor, id);
       assertEmployeeManageable(state, actor, id);
       if (version !== undefined && employee.version !== version) throw new ApiError(409, 'VERSION_CONFLICT', 'This employee changed since you opened it. Refresh and try again.');
-      validateEmployee(state, actor.membership.companyId, body, id);
+      validateEmployee(state, actor.membership.companyId, body as EmployeeInput, id);
 
       const linkedMemberships = state.memberships.filter(item => item.companyId === actor.membership.companyId && item.employeeId === id);
 
@@ -1911,7 +1911,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         active: body.active !== false,
         createdAt: now(),
         updatedAt: now(),
-      };
+      } as Shift;
       state.shifts.push(shift);
       audit(state, request, actor, 'shift.created', `${shift.name} · ${shift.code}`);
       return { shift };
@@ -4372,7 +4372,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const application: Application = {
         id: randomUUID(), companyId: actor.membership.companyId, status: 'applied',
         ...body, jobId, createdAt: now(), updatedAt: now(),
-      };
+      } as Application;
       state.applications.push(application);
       state.audit.push({ id: randomUUID(), companyId: actor.membership.companyId, actorId: actor.user.id, actorName: actor.user.name, action: 'application.created', targetLabel: `${body.candidateName} → ${job.title}`, createdAt: now(), requestId: request.id });
       reply.code(201);

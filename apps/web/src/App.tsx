@@ -634,6 +634,15 @@ export default function App() {
         </div>
       </aside>
 
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* 2. Main Area */}
       <div className="workspace-main-area">
         <header className="workspace-header">

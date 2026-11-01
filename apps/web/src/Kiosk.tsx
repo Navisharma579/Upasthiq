@@ -282,7 +282,7 @@ export function Kiosk({ session }: KioskProps) {
       )}
 
       {/* Main Terminal Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '24px' }}>
         {/* Left Column: Clock & Camera Selfie Feed */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Big Digital Clock Card */}

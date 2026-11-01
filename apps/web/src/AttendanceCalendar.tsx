@@ -327,7 +327,7 @@ export function AttendanceCalendar({
       </div>
 
       {/* 3. Main Calendar Grid + Day Details Drawer */}
-      <div style={{ display: 'grid', gridTemplateColumns: selectedDay ? '1fr 340px' : '1fr', gap: '20px', alignItems: 'start' }}>
+      <div className={`attendance-calendar-layout ${selectedDay ? 'has-drawer' : ''}`}>
         <div className="panel" style={{ padding: '16px' }}>
           {/* Weekday headers */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px', textAlign: 'center', marginBottom: '8px' }}>

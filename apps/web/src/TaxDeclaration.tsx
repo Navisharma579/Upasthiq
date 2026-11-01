@@ -329,7 +329,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
       </div>
 
       {/* Main Grid: Declaration Form & Live Summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '24px' }}>
         {/* Left Column: Investment Form */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Base Salary Input */}

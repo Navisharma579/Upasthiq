@@ -2446,7 +2446,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                 </div>
 
                 {inspectData.punchIn ? (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px' }}>
+                  <div className="drawer-audit-grid">
                     <div>
                       <span className="quiet-note">Confirmed Server Time</span>
                       <div style={{ fontWeight: 600 }}>{new Date(inspectData.punchIn.timestamp).toLocaleTimeString('en-IN')}</div>
@@ -2529,7 +2529,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                 </div>
 
                 {inspectData.punchOut ? (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px' }}>
+                  <div className="drawer-audit-grid">
                     <div>
                       <span className="quiet-note">Confirmed Server Time</span>
                       <div style={{ fontWeight: 600 }}>{new Date(inspectData.punchOut.timestamp).toLocaleTimeString('en-IN')}</div>

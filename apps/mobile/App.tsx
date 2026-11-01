@@ -565,7 +565,7 @@ function WorkspaceApp() {
   return <View style={[styles.app, { paddingTop: insets.top }]}>
     <StatusBar style="dark" />
     <KeyboardAvoidingView style={styles.grow} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView ref={contentScroll} contentContainerStyle={[styles.content, { paddingBottom: 110 }]}
+      <ScrollView ref={contentScroll} contentContainerStyle={[styles.content, { paddingBottom: 110 + insets.bottom }]}
         keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         refreshControl={session && !session.mfaRequired ? <RefreshControl refreshing={refreshing} onRefresh={() => void loadWorkspace()} tintColor={palette.brand} /> : undefined}>
         {topHeader}
@@ -1224,7 +1224,7 @@ const styles = StyleSheet.create({
   activeTabText: { color: palette.brand, fontWeight: '900' },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.7)', justifyContent: 'center', alignItems: 'center', padding: 24 },
-  modalCard: { width: '100%', maxWidth: 400, padding: 28, borderRadius: 28, backgroundColor: palette.white, gap: 20, shadowColor: palette.ink, shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.2, shadowRadius: 20, elevation: 15 },
+  modalCard: { width: '100%', maxWidth: 400, maxHeight: '88%', padding: 24, borderRadius: 28, backgroundColor: palette.white, gap: 16, shadowColor: palette.ink, shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.2, shadowRadius: 20, elevation: 15 },
 
   statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
   statusBadgeActive: { backgroundColor: '#D1FAE5', borderWidth: 1, borderColor: '#A7F3D0' },
