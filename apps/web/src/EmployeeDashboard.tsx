@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, memo } from 'react';
 import {
   Bell,
   Calendar,
@@ -33,6 +33,74 @@ interface EmployeeDashboardProps {
   session: Session;
   onNavigate: (tab: string) => void;
 }
+
+const LiveShiftMeter = memo(function LiveShiftMeter({ live }: { live: NonNullable<EmployeeDashboardData['liveAttendance']> }) {
+  const [timerSeconds, setTimerSeconds] = useState(live.totalWorkedSeconds);
+  const [breakTimerSeconds, setBreakTimerSeconds] = useState(live.totalBreakSeconds);
+
+  useEffect(() => {
+    const baseWork = live.totalWorkedSeconds;
+    const baseBreak = live.totalBreakSeconds;
+    const startMs = Date.now();
+    setTimerSeconds(baseWork);
+    setBreakTimerSeconds(baseBreak);
+
+    const interval = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startMs) / 1000);
+      if (live.state === 'clocked_in') {
+        setTimerSeconds(baseWork + elapsed);
+      } else if (live.state === 'on_break') {
+        setBreakTimerSeconds(live.activeBreakSession ? Math.floor((Date.now() - new Date(live.activeBreakSession.startTime).getTime()) / 1000) : elapsed);
+        setTimerSeconds(baseWork);
+      } else {
+        setTimerSeconds(baseWork);
+        setBreakTimerSeconds(baseBreak);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [live]);
+
+  const targetShiftSeconds = 8 * 3600;
+  const progressPercent = Math.min(100, Math.round((timerSeconds / targetShiftSeconds) * 100));
+
+  return (
+    <div style={{ background: 'var(--surface-muted, #f8fafc)', padding: '20px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+      <div>
+        <span style={{ fontSize: '12px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 600 }}>
+          Work Time Elapsed Today
+        </span>
+        <div style={{ fontSize: '42px', fontWeight: 800, fontFamily: 'monospace', margin: '8px 0', color: 'var(--navy)' }}>
+          {formatDuration(timerSeconds)}
+        </div>
+
+        {/* 8-Hour Shift Progress Bar */}
+        <div style={{ marginTop: '12px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+            <span>Daily Shift Progress</span>
+            <strong>{progressPercent}% of 8 Hours</strong>
+          </div>
+          <div style={{ height: '8px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
+            <div style={{ height: '100%', width: `${progressPercent}%`, background: progressPercent >= 100 ? '#16a34a' : 'var(--primary)', transition: 'width 0.5s ease' }} />
+          </div>
+        </div>
+      </div>
+
+      {live.state === 'on_break' ? (
+        <div style={{ marginTop: '16px', padding: '10px 14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontSize: '13px' }}>
+          <Coffee size={14} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '6px' }} />
+          Active Break Duration: <strong>{formatDuration(breakTimerSeconds)}</strong> ({live.activeBreakSession?.breakType ?? 'lunch'})
+        </div>
+      ) : live.totalBreakSeconds > 0 ? (
+        <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>
+          Total breaks taken today: {formatDuration(live.totalBreakSeconds)}
+        </div>
+      ) : (
+        <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>General Shift: 9:00 AM – 6:00 PM IST</div>
+      )}
+    </div>
+  );
+});
 
 export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProps) {
   const [data, setData] = useState<EmployeeDashboardData | null>(null);
@@ -88,31 +156,7 @@ export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProp
     getGpsFix();
   }, []);
 
-  // Live timer tick
-  useEffect(() => {
-    if (!data?.liveAttendance) return;
-    const live = data.liveAttendance;
-    const baseWork = live.totalWorkedSeconds;
-    const baseBreak = live.totalBreakSeconds;
-    const startMs = Date.now();
-    setTimerSeconds(baseWork);
-    setBreakTimerSeconds(baseBreak);
 
-    const interval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - startMs) / 1000);
-      if (live.state === 'clocked_in') {
-        setTimerSeconds(baseWork + elapsed);
-      } else if (live.state === 'on_break') {
-        setBreakTimerSeconds((live.activeBreakSession ? Math.floor((Date.now() - new Date(live.activeBreakSession.startTime).getTime()) / 1000) : elapsed));
-        setTimerSeconds(baseWork);
-      } else {
-        setTimerSeconds(baseWork);
-        setBreakTimerSeconds(baseBreak);
-      }
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [data?.liveAttendance]);
 
   async function handlePunch(type: 'punch_in' | 'punch_out' | 'break_start' | 'break_end') {
     setPunchBusy(true);
@@ -176,8 +220,7 @@ export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProp
   const latestPayslip = data.latestPayslip;
 
   // 8-hour progress bar calculation
-  const targetShiftSeconds = 8 * 3600;
-  const progressPercent = Math.min(100, Math.round((timerSeconds / targetShiftSeconds) * 100));
+
 
   return (
     <div className="employee-dashboard-page" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -358,41 +401,8 @@ export function EmployeeDashboard({ session, onNavigate }: EmployeeDashboardProp
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}>
-          {/* Working Elapsed Timer & Shift Progress */}
-          <div style={{ background: 'var(--surface-muted, #f8fafc)', padding: '20px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-            <div>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 600 }}>
-                Work Time Elapsed Today
-              </span>
-              <div style={{ fontSize: '42px', fontWeight: 800, fontFamily: 'monospace', margin: '8px 0', color: 'var(--navy)' }}>
-                {formatDuration(timerSeconds)}
-              </div>
-
-              {/* 8-Hour Shift Progress Bar */}
-              <div style={{ marginTop: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                  <span>Daily Shift Progress</span>
-                  <strong>{progressPercent}% of 8 Hours</strong>
-                </div>
-                <div style={{ height: '8px', background: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
-                  <div style={{ height: '100%', width: `${progressPercent}%`, background: progressPercent >= 100 ? '#16a34a' : 'var(--primary)', transition: 'width 0.5s ease' }} />
-                </div>
-              </div>
-            </div>
-
-            {live.state === 'on_break' ? (
-              <div style={{ marginTop: '16px', padding: '10px 14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontSize: '13px' }}>
-                <Coffee size={14} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '6px' }} />
-                Active Break Duration: <strong>{formatDuration(breakTimerSeconds)}</strong> ({live.activeBreakSession?.breakType ?? 'lunch'})
-              </div>
-            ) : live.totalBreakSeconds > 0 ? (
-              <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                Total breaks taken today: {formatDuration(live.totalBreakSeconds)}
-              </div>
-            ) : (
-              <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>General Shift: 9:00 AM – 6:00 PM IST</div>
-            )}
-          </div>
+          {/* Working Elapsed Timer & Shift Progress (Isolated re-render) */}
+          <LiveShiftMeter live={live} />
 
           {/* GPS Location & Geofence Verification */}
           <div style={{ background: 'var(--surface-muted, #f8fafc)', padding: '20px', borderRadius: '12px', border: '1px solid var(--border)' }}>

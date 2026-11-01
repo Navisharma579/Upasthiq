@@ -399,6 +399,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     try {
       const parsed = new URL(origin);
       if (parsed.hostname === 'vercel.app' || parsed.hostname.endsWith('.vercel.app')) return true;
+      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
     } catch {
       // ignore invalid url
     }
@@ -420,9 +421,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'no-store').header('X-Frame-Options', 'DENY');
     const originHeader = request.headers.origin;
-    const hostHeader = request.headers.host;
-    const isSameHost = Boolean(originHeader && hostHeader && (() => {
-      try { return new URL(originHeader).host === hostHeader; } catch { return false; }
+    const forwardedHost = request.headers['x-forwarded-host'];
+    const activeHost = typeof forwardedHost === 'string' ? forwardedHost.split(',')[0].trim() : request.headers.host;
+    const isSameHost = Boolean(originHeader && (activeHost || request.headers.host) && (() => {
+      try {
+        const originHost = new URL(originHeader).host;
+        return originHost === activeHost || originHost === request.headers.host;
+      } catch { return false; }
     })());
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && originHeader && !isSameHost && !isAllowedOrigin(originHeader)) {
       throw new ApiError(403, 'ORIGIN_DENIED', 'This request origin is not allowed.');
@@ -491,7 +496,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         'POST /v1/attendance/break/start', 'POST /v1/attendance/break/end',
         'POST /v1/attendance/sync-offline',
         'POST /v1/attendance/regularize', 'GET /v1/attendance/regularize', 'POST /v1/attendance/regularize/:id/cancel',
-        'GET /v1/leaves/types', 'GET /v1/leaves/balances', 'POST /v1/leaves/apply', 'POST /v1/leaves/requests/:id/cancel',
+        'GET /v1/approvals/pending-count', 'GET /v1/leaves/types', 'GET /v1/leaves/balances', 'POST /v1/leaves/apply', 'POST /v1/leaves/requests/:id/cancel',
         'GET /v1/leaves/requests',
         'GET /v1/payroll/payslips',
         'GET /v1/announcements',
@@ -4017,6 +4022,30 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
       audit(state, request, actor, 'leave.adjusted', `${body.type.toUpperCase()} ${body.days}d ${lt.name} for ${emp.firstName} ${emp.lastName}`);
       return reply.status(200).send({ ok: true, balances: computeLeaveBalances(state, actor.membership.companyId, body.employeeId) });
+    });
+  });
+
+  app.get('/v1/approvals/pending-count', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      const companyId = actor.membership.companyId;
+      const role = actor.membership.role;
+      const employeeId = actor.membership.employeeId;
+
+      if (PRIVILEGED.includes(role)) {
+        const leaveRequests = state.leaveRequests.filter(r => r.companyId === companyId && r.status === 'pending').length;
+        const attendanceRegularizations = state.regularizations.filter(r => r.companyId === companyId && r.status === 'pending').length;
+        return { leaveRequests, attendanceRegularizations, total: leaveRequests + attendanceRegularizations };
+      }
+
+      if (role === 'manager' && employeeId) {
+        const managed = new Set(state.employees.filter(e => e.companyId === companyId && e.managerId === employeeId).map(e => e.id));
+        const leaveRequests = state.leaveRequests.filter(r => r.companyId === companyId && r.status === 'pending' && managed.has(r.employeeId)).length;
+        const attendanceRegularizations = state.regularizations.filter(r => r.companyId === companyId && r.status === 'pending' && managed.has(r.employeeId)).length;
+        return { leaveRequests, attendanceRegularizations, total: leaveRequests + attendanceRegularizations };
+      }
+
+      return { leaveRequests: 0, attendanceRegularizations: 0, total: 0 };
     });
   });
 

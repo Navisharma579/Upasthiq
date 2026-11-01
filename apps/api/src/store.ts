@@ -237,9 +237,9 @@ export class Store {
     if (this.stateCollection) {
       const document = await this.stateCollection.findOne({ _id: 'global_state' });
       if (!document) throw new Error('Workspace state is unavailable.');
-      return reader(structuredClone(document.state));
+      return reader(document.state);
     }
-    return reader(structuredClone(this.state));
+    return reader(this.state);
   }
 
   transaction<T>(writer: (state: State) => T | Promise<T>): Promise<T> {
@@ -265,7 +265,7 @@ export class Store {
         if (result.matchedCount !== 1) throw new StoreConflictError();
       }
       this.state = next;
-      return structuredClone(result);
+      return result;
     });
     this.tail = transaction.then(() => undefined, () => undefined);
     return transaction;
