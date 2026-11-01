@@ -707,9 +707,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const todayDefault = getTodayDateInTimezone(currentTimeMs, tz);
     const activeSessions = (state.workSessions || []).filter(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.status === 'active');
     const openSession = activeSessions.find(ws => ws.date === todayDefault) ||
-      activeSessions.slice().reverse().find(ws => (currentTimeMs - Date.parse(ws.inTime)) < 24 * 60 * 60 * 1000) ||
-      activeSessions[activeSessions.length - 1];
-    const todayStr = targetDate ?? (openSession && (currentTimeMs - Date.parse(openSession.inTime)) < 24 * 60 * 60 * 1000 ? openSession.date : todayDefault);
+      activeSessions.slice().reverse().find(ws => (currentTimeMs - Date.parse(ws.inTime)) < 16 * 60 * 60 * 1000);
+    const todayStr = targetDate ?? (openSession ? openSession.date : todayDefault);
     const daySessions = new Set(state.workSessions.filter(ws => ws.companyId === companyId && ws.employeeId === employeeId && ws.date === todayStr).map(ws => ws.id));
     const punches = state.punches
       .filter(p => p.companyId === companyId && p.employeeId === employeeId && (p.workSessionId ? daySessions.has(p.workSessionId) : getTodayDateInTimezone(Date.parse(p.timestamp), tz) === todayStr))
@@ -760,9 +759,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
 
     if (currentState === 'clocked_in' && activeWorkStart !== null) {
-      totalWorkedSeconds += Math.max(0, (currentTimeMs - activeWorkStart) / 1000);
+      const isPastDate = todayStr < todayDefault;
+      const maxWorkSeconds = (shift.fullDayMinutes || 480) * 60;
+      const effectiveEndMs = isPastDate
+        ? Math.min(currentTimeMs, activeWorkStart + maxWorkSeconds * 1000)
+        : currentTimeMs;
+      totalWorkedSeconds += Math.min(maxWorkSeconds, Math.max(0, (effectiveEndMs - activeWorkStart) / 1000));
     } else if (currentState === 'on_break' && activeBreakStart !== null) {
-      totalBreakSeconds += Math.max(0, (currentTimeMs - activeBreakStart) / 1000);
+      const isPastDate = todayStr < todayDefault;
+      const maxBreakSeconds = 3600;
+      const effectiveEndMs = isPastDate
+        ? Math.min(currentTimeMs, activeBreakStart + maxBreakSeconds * 1000)
+        : currentTimeMs;
+      totalBreakSeconds += Math.min(maxBreakSeconds, Math.max(0, (effectiveEndMs - activeBreakStart) / 1000));
     }
 
     const activeWorkSession = openSession;
@@ -1067,7 +1076,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         state.memberships.push(membership);
       }
 
-      audit(state, request, actor, 'employee.created', `${employee.firstName} ${employee.lastName} · ${employee.employeeCode} (${targetRole})`);
+      audit(state, request, actor, 'employee.created', `${employee.firstName} ${employee.lastName} ï¿½ ${employee.employeeCode} (${targetRole})`);
       
       const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
 
@@ -2324,6 +2333,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (existing.type !== 'punch_in') throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'This receipt key belongs to a different attendance action.');
         return { ok: true, punch: existing, live: computeLiveState(state, actor.membership.companyId, employee.id, clock()), idempotent: true };
       }
+    }
+
+    const compTz = tenantComp?.timezone || DEFAULT_TIMEZONE;
+    const punchToday = getTodayDateInTimezone(clock(), compTz);
+    const staleSessions = (state.workSessions || []).filter(ws => ws.companyId === actor.membership.companyId && ws.employeeId === employee.id && ws.status === 'active' && ws.date < punchToday);
+    for (const stale of staleSessions) {
+      stale.status = 'completed';
+      stale.outTime = stale.outTime || `${stale.date}T23:59:59.000Z`;
+      stale.updatedAt = now();
     }
 
     const currentLive = computeLiveState(state, actor.membership.companyId, employee.id, clock());
@@ -3584,6 +3602,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (reg.requestedIn) daily.firstPunchIn = inTime;
       if (reg.requestedOut) daily.lastPunchOut = outTime;
       daily.overtimeMinutes = overtimeMinutes;
+    }
+    const matchingSession = (state.workSessions || []).find(ws => ws.companyId === companyId && ws.employeeId === reg.employeeId && ws.date === reg.date && ws.status === 'active');
+    if (matchingSession) {
+      matchingSession.status = 'completed';
+      matchingSession.outTime = outTime;
+      matchingSession.payableMinutes = payableMinutes;
+      matchingSession.updatedAt = now();
     }
   }
 
@@ -5106,7 +5131,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             sanitizeCsvCell(r.narration),
           ].join(','));
         }
-        audit(state, request, actor, 'payroll.bank_export', `Exported bank salary payout CSV · Period ${period.year}-${String(period.month).padStart(2, '0')}`);
+        audit(state, request, actor, 'payroll.bank_export', `Exported bank salary payout CSV ï¿½ Period ${period.year}-${String(period.month).padStart(2, '0')}`);
         const csvContent = csvLines.join('\r\n');
         reply.header('Content-Type', 'text/csv; charset=utf-8');
         reply.header('Content-Disposition', `attachment; filename="Salary_Payout_${period.year}_${String(period.month).padStart(2, '0')}.csv"`);

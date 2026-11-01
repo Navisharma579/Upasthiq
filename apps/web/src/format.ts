@@ -84,4 +84,33 @@ export const formatCurrency = (amount: number, currency = 'INR') => {
   }).format(amount || 0);
 };
 
+/**
+ * Sanitizes a spreadsheet cell to prevent CSV Formula Injection (CWE-1236).
+ * Any cell starting with `=, +, -, @, \t, \r` is prefixed with a single quote (')
+ * and wrapped in RFC 4180 quotes.
+ */
+export function sanitizeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '""';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Triggers safe client-side CSV download using Blob and ObjectURL.
+ */
+export function downloadCsv(filename: string, csvContent: string) {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 

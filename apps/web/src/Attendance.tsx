@@ -52,7 +52,7 @@ import type {
 import { api, messageOf } from './api';
 import { AttendanceCalendar } from './AttendanceCalendar';
 import { Drawer, Empty, ErrorNotice, Field, Loading, SectionTitle } from './components';
-import { formatDate, formatDuration, formatTime } from './format';
+import { downloadCsv, formatDate, formatDuration, formatTime, sanitizeCsvCell } from './format';
 
 
 
@@ -387,37 +387,31 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
   function exportHistoryToCSV() {
     const headers = ['Date', 'Employee Code', 'Employee Name', 'Department', 'First Punch In', 'In Location', 'Last Punch Out', 'Out Location', 'Work Duration (Mins)', 'Break (Mins)', 'Payable (Mins)', 'Status'];
     const rows = filteredHistory.map(h => [
-      h.date,
-      h.employee?.employeeCode || '',
-      `"${((h.employee?.firstName || '') + ' ' + (h.employee?.lastName || '')).trim()}"`,
-      `"${h.employee?.department || ''}"`,
-      h.firstPunchIn ? new Date(h.firstPunchIn).toLocaleTimeString('en-IN') : '',
-      `"${h.firstPunchInLocation?.address || ''}"`,
-      h.lastPunchOut ? new Date(h.lastPunchOut).toLocaleTimeString('en-IN') : '',
-      `"${h.lastPunchOutLocation?.address || ''}"`,
+      sanitizeCsvCell(h.date),
+      sanitizeCsvCell(h.employee?.employeeCode || ''),
+      sanitizeCsvCell(((h.employee?.firstName || '') + ' ' + (h.employee?.lastName || '')).trim()),
+      sanitizeCsvCell(h.employee?.department || ''),
+      sanitizeCsvCell(h.firstPunchIn ? new Date(h.firstPunchIn).toLocaleTimeString('en-IN') : ''),
+      sanitizeCsvCell(h.firstPunchInLocation?.address || ''),
+      sanitizeCsvCell(h.lastPunchOut ? new Date(h.lastPunchOut).toLocaleTimeString('en-IN') : ''),
+      sanitizeCsvCell(h.lastPunchOutLocation?.address || ''),
       h.totalWorkMinutes,
       h.breakMinutes,
       h.payableMinutes,
-      h.status,
+      sanitizeCsvCell(h.status),
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Attendance_History_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvContent = [headers.join(','), ...rows.map(e => e.join(','))].join('\r\n');
+    downloadCsv(`Attendance_History_${new Date().toISOString().slice(0, 10)}.csv`, csvContent);
   }
 
   function exportReportToCSV() {
     if (!reportData || !reportData.items) return;
     const headers = ['Employee Code', 'Employee Name', 'Department', 'Designation', 'Total Days', 'Present', 'Late', 'Half Day', 'Absent', 'On Leave', 'Work Hours', 'Payable Hours', 'Avg Daily Hours', 'Attendance %'];
     const rows = reportData.items.map(item => [
-      item.employee.employeeCode,
-      `"${item.employee.firstName} ${item.employee.lastName}"`,
-      `"${item.employee.department}"`,
-      `"${item.employee.designation || ''}"`,
+      sanitizeCsvCell(item.employee.employeeCode),
+      sanitizeCsvCell(`${item.employee.firstName} ${item.employee.lastName}`.trim()),
+      sanitizeCsvCell(item.employee.department),
+      sanitizeCsvCell(item.employee.designation || ''),
       item.totalDays,
       item.present,
       item.late,
@@ -427,16 +421,10 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
       (item.totalWorkMinutes / 60).toFixed(1),
       (item.payableMinutes / 60).toFixed(1),
       (item.avgDailyMinutes / 60).toFixed(1),
-      `${item.attendancePercentage}%`,
+      sanitizeCsvCell(`${item.attendancePercentage}%`),
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Attendance_Report_${reportData.from || 'period'}_to_${reportData.to || 'date'}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const csvContent = [headers.join(','), ...rows.map(e => e.join(','))].join('\r\n');
+    downloadCsv(`Attendance_Report_${reportData.from || 'period'}_to_${reportData.to || 'date'}.csv`, csvContent);
   }
 
   function fetchRegularizations() {

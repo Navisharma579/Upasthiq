@@ -45,6 +45,7 @@ export function AttendanceCalendar({
   const [internalEmployeeId, setInternalEmployeeId] = useState<string>(selectedEmployeeId || session?.user.employeeId || '');
   const [attendanceRecords, setAttendanceRecords] = useState<DailyAttendance[]>([]);
   const [holidays, setHolidays] = useState<CompanyHoliday[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<any[]>([]);
   const [_loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<DayData | null>(null);
 
@@ -78,12 +79,14 @@ export function AttendanceCalendar({
     Promise.all([
       api<{ items: DailyAttendance[]; total: number }>(`/attendance/history?${query.toString()}`).catch(() => ({ items: [], total: 0 })),
       api<{ items: CompanyHoliday[]; total: number }>('/holidays').catch(() => ({ items: [], total: 0 })),
+      api<{ items: any[]; total: number }>('/leaves/requests').catch(() => ({ items: [], total: 0 })),
     ])
-      .then(([attRes, holRes]) => {
+      .then(([attRes, holRes, leaveRes]) => {
         // filter records for this month
         const monthAtt = attRes.items.filter(a => a.date >= startStr && a.date <= endStr);
         setAttendanceRecords(monthAtt);
         setHolidays(holRes.items);
+        setLeaveRequests(leaveRes.items || []);
       })
       .finally(() => setLoading(false));
   }, [currentYear, currentMonth, activeEmployeeId]);
@@ -145,11 +148,19 @@ export function AttendanceCalendar({
     // Check attendance
     const attendance = attendanceRecords.find(a => a.date === dateStr);
 
+    const approvedLeave = leaveRequests.find(l =>
+      l.status === 'approved' &&
+      (!activeEmployeeId || l.employeeId === activeEmployeeId) &&
+      dateStr >= l.startDate && dateStr <= l.endDate
+    );
+
     let status: DayData['status'];
     if (holiday) {
       status = 'holiday';
     } else if (attendance) {
       status = attendance.status;
+    } else if (approvedLeave) {
+      status = 'on_leave';
     } else if (isWeekend) {
       status = 'weekend';
     } else if (isPast) {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, ChevronLeft, ChevronRight, Mail, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
-import type { Employee, EmployeeInput, EmployeeStatus, EmploymentType, Invitation, Shift } from '@upasthiq/contracts';
+import { Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Mail, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import type { BulkImportResult, Employee, EmployeeInput, EmployeeStatus, EmploymentType, Invitation, Shift } from '@upasthiq/contracts';
 import { api, ApiError, messageOf } from './api';
 import { Avatar, Badge, Drawer, Empty, ErrorNotice, Field, Loading, Person, SectionTitle } from './components';
 import { formatDate, humanize, validateEmployee } from './format';
@@ -297,6 +297,99 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
   const [resetModal, setResetModal] = useState(false);
   const [resetPasswordInput, setResetPasswordInput] = useState('');
   const [resetPasswordBusy, setResetPasswordBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkInput, setBulkInput] = useState('');
+  const [bulkPreview, setBulkPreview] = useState<BulkImportResult | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState('');
+
+  async function handleExportCsv() {
+    setExporting(true);
+    try {
+      const res = await fetch('/v1/employees/export', { credentials: 'include' });
+      if (!res.ok) throw new Error('Failed to export employees.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Employees_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function parseBulkRows(text: string) {
+    const lines = text.trim().split(/\r?\n/).filter(l => l.trim().length > 0);
+    const rows = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (i === 0 && (line.toLowerCase().includes('employee code') || line.toLowerCase().includes('first name') || line.toLowerCase().includes('email'))) {
+        continue;
+      }
+      const parts = line.split(',').map(s => s.trim().replace(/^["']|["']$/g, ''));
+      if (parts.length >= 4) {
+        rows.push({
+          employeeCode: parts[0],
+          firstName: parts[1],
+          lastName: parts[2],
+          email: parts[3],
+          department: parts[4] || 'General',
+          designation: parts[5] || 'Associate',
+        });
+      }
+    }
+    return rows;
+  }
+
+  async function handleBulkValidate() {
+    const rows = parseBulkRows(bulkInput);
+    if (rows.length === 0) {
+      setBulkError('Enter rows formatted as: Code, First Name, Last Name, Email, Department, Designation');
+      return;
+    }
+    setBulkBusy(true);
+    setBulkError('');
+    try {
+      const res = await api<BulkImportResult>('/employees/bulk-import', {
+        method: 'POST',
+        body: { dryRun: true, rows },
+      });
+      setBulkPreview(res);
+    } catch (err) {
+      setBulkError(messageOf(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkCommit() {
+    const rows = parseBulkRows(bulkInput);
+    if (rows.length === 0) return;
+    setBulkBusy(true);
+    setBulkError('');
+    try {
+      const res = await api<BulkImportResult>('/employees/bulk-import', {
+        method: 'POST',
+        body: { dryRun: false, rows },
+      });
+      setNotice(`Successfully imported ${res.acceptedCount} employee records.`);
+      setBulkOpen(false);
+      setBulkInput('');
+      setBulkPreview(null);
+      setRevision(r => r + 1);
+    } catch (err) {
+      setBulkError(messageOf(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
 
   useEffect(() => { if (initialAdd) { setEditing('new'); resetAdd(); } }, [initialAdd, resetAdd]);
 
@@ -441,9 +534,30 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
         title="Your people."
         description="Every person, every detail. One connected directory."
         action={canManage && (
-          <button className="button button-primary" onClick={() => setEditing('new')}>
-            <Plus size={17}/>Add employee
-          </button>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => void handleExportCsv()}
+              disabled={exporting}
+              title="Download employee directory as a sanitized CSV file"
+            >
+              <Download size={16} />
+              {exporting ? 'Exporting…' : 'Export CSV'}
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() => { setBulkOpen(true); setBulkPreview(null); setBulkError(''); }}
+              title="Bulk import employee records with dry-run verification"
+            >
+              <Upload size={16} />
+              Bulk import
+            </button>
+            <button className="button button-primary" onClick={() => setEditing('new')}>
+              <Plus size={17}/>Add employee
+            </button>
+          </div>
         )}
       />
 
