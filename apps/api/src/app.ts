@@ -398,8 +398,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (allowedOrigins.has(origin)) return true;
     try {
       const parsed = new URL(origin);
-      if (parsed.hostname === 'vercel.app' || parsed.hostname.endsWith('.vercel.app')) return true;
       if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
+      // Restrict trusted Vercel domains to authorized project previews (never trust arbitrary *.vercel.app)
+      if (parsed.protocol === 'https:' && /^upasthiq(-[a-z0-9_-]+)*\.vercel\.app$/i.test(parsed.hostname)) {
+        return true;
+      }
+      if (process.env.VERCEL_PROJECT_PRODUCTION_URL && parsed.hostname === process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+        return true;
+      }
+      if (process.env.VERCEL_URL && parsed.hostname === process.env.VERCEL_URL) {
+        return true;
+      }
     } catch {
       // ignore invalid url
     }
@@ -422,13 +431,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     reply.header('X-Content-Type-Options', 'nosniff').header('Cache-Control', 'no-store').header('X-Frame-Options', 'DENY');
     const originHeader = request.headers.origin;
     const forwardedHost = request.headers['x-forwarded-host'];
-    const activeHost = typeof forwardedHost === 'string' ? forwardedHost.split(',')[0].trim() : request.headers.host;
-    const isSameHost = Boolean(originHeader && (activeHost || request.headers.host) && (() => {
-      try {
-        const originHost = new URL(originHeader).host;
-        return originHost === activeHost || originHost === request.headers.host;
-      } catch { return false; }
-    })());
+    const originHost = (() => {
+      try { return originHeader ? new URL(originHeader).host : undefined; } catch { return undefined; }
+    })();
+    // Verify direct Host header match
+    const isDirectHost = Boolean(originHost && request.headers.host && originHost === request.headers.host);
+    // Never blindly trust client-supplied x-forwarded-host: only trust it if that forwarded host is itself in the authorized domain set
+    const isForwardedHostTrusted = Boolean(
+      originHost &&
+      typeof forwardedHost === 'string' &&
+      isAllowedOrigin(`https://${forwardedHost.split(',')[0].trim()}`) &&
+      originHost === forwardedHost.split(',')[0].trim()
+    );
+    const isSameHost = isDirectHost || isForwardedHostTrusted;
+
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && originHeader && !isSameHost && !isAllowedOrigin(originHeader)) {
       throw new ApiError(403, 'ORIGIN_DENIED', 'This request origin is not allowed.');
     }
@@ -810,7 +826,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
   }
 
-  function recalculateDailyAttendance(state: State, companyId: string, employeeId: string, currentTimeMs: number, targetDate?: string): DailyAttendance {
+  function computeDailyAttendanceRecord(state: State, companyId: string, employeeId: string, currentTimeMs: number, targetDate?: string): DailyAttendance {
     const shift = getEmployeeShift(state, companyId, employeeId);
     const company = state.companies.find(c => c.id === companyId);
     const tz = company?.timezone || DEFAULT_TIMEZONE;
@@ -846,38 +862,44 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
 
     const overtimeMinutes = totalWorkMinutes > shift.fullDayMinutes ? totalWorkMinutes - shift.fullDayMinutes : 0;
+    const existing = state.dailyAttendance.find(d => d.companyId === companyId && d.employeeId === employeeId && d.date === todayStr);
 
-    let record = state.dailyAttendance.find(d => d.companyId === companyId && d.employeeId === employeeId && d.date === todayStr);
+    return {
+      id: existing?.id || randomUUID(),
+      companyId,
+      employeeId,
+      date: todayStr,
+      shiftId: shift.id,
+      firstPunchIn: firstIn,
+      lastPunchOut: lastOut,
+      firstPunchInLocation: firstInLocation,
+      lastPunchOutLocation: lastOutLocation,
+      totalWorkMinutes,
+      payableMinutes,
+      breakMinutes,
+      status,
+      overtimeMinutes,
+    };
+  }
+
+  function recalculateDailyAttendance(state: State, companyId: string, employeeId: string, currentTimeMs: number, targetDate?: string): DailyAttendance {
+    const computed = computeDailyAttendanceRecord(state, companyId, employeeId, currentTimeMs, targetDate);
+    let record = state.dailyAttendance.find(d => d.companyId === companyId && d.employeeId === employeeId && d.date === computed.date);
     if (!record) {
-      record = {
-        id: randomUUID(),
-        companyId,
-        employeeId,
-        date: todayStr,
-        shiftId: shift.id,
-        firstPunchIn: firstIn,
-        lastPunchOut: lastOut,
-        firstPunchInLocation: firstInLocation,
-        lastPunchOutLocation: lastOutLocation,
-        totalWorkMinutes,
-        payableMinutes,
-        breakMinutes,
-        status,
-        overtimeMinutes,
-      };
-      state.dailyAttendance.push(record);
+      state.dailyAttendance.push(computed);
+      return computed;
     } else {
-      record.firstPunchIn = firstIn;
-      record.lastPunchOut = lastOut;
-      record.firstPunchInLocation = firstInLocation;
-      record.lastPunchOutLocation = lastOutLocation;
-      record.totalWorkMinutes = totalWorkMinutes;
-      record.payableMinutes = payableMinutes;
-      record.breakMinutes = breakMinutes;
-      record.status = status;
-      record.overtimeMinutes = overtimeMinutes;
+      record.firstPunchIn = computed.firstPunchIn;
+      record.lastPunchOut = computed.lastPunchOut;
+      record.firstPunchInLocation = computed.firstPunchInLocation;
+      record.lastPunchOutLocation = computed.lastPunchOutLocation;
+      record.totalWorkMinutes = computed.totalWorkMinutes;
+      record.payableMinutes = computed.payableMinutes;
+      record.breakMinutes = computed.breakMinutes;
+      record.status = computed.status;
+      record.overtimeMinutes = computed.overtimeMinutes;
+      return record;
     }
-    return record;
   }
 
   const authLimit = { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } };
@@ -2907,7 +2929,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       date,
     }).parse(request.params);
 
-    return options.store.read(state => {
+    return options.store.transaction(async state => {
       const actor = identity(state, request);
       const targetEmp = state.employees.find(e => e.id === params.employeeId && e.companyId === actor.membership.companyId);
       if (!targetEmp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
@@ -3084,14 +3106,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
 
       const targetIds = query.employeeId ? [query.employeeId] : [...allowedIds];
-      // Project active shifts on the read clone so live minutes stay current,
-      // without writes on each refresh or rewriting approved/finalized records.
+      // Project active shifts in-memory without mutating authoritative state during read
+      const projectedMap = new Map<string, DailyAttendance>();
       for (const work of state.workSessions.filter(ws => ws.companyId === actor.membership.companyId && targetIds.includes(ws.employeeId) && ws.status === 'active')) {
         const locked = state.payrollPeriods.some(p => p.companyId === work.companyId && ['finalized', 'published'].includes(p.status) && work.date >= p.startDate && work.date <= p.endDate);
         const corrected = state.regularizations.some(r => r.companyId === work.companyId && r.employeeId === work.employeeId && r.date === work.date && r.status === 'approved');
-        if (!locked && !corrected) recalculateDailyAttendance(state, work.companyId, work.employeeId, clock(), work.date);
+        if (!locked && !corrected) {
+          const proj = computeDailyAttendanceRecord(state, work.companyId, work.employeeId, clock(), work.date);
+          projectedMap.set(`${work.employeeId}_${work.date}`, proj);
+        }
       }
-      const records = state.dailyAttendance.filter(d =>
+      const allDaily = state.dailyAttendance.map(d => projectedMap.get(`${d.employeeId}_${d.date}`) || d);
+      for (const [key, proj] of projectedMap.entries()) {
+        if (!state.dailyAttendance.some(d => `${d.employeeId}_${d.date}` === key)) {
+          allDaily.push(proj);
+        }
+      }
+      const records = allDaily.filter(d =>
         d.companyId === actor.membership.companyId &&
         targetIds.includes(d.employeeId) &&
         (!query.from || d.date >= query.from) &&
@@ -3150,13 +3181,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
       const targetIds = filteredEmployees.map(e => e.id);
 
+      const projectedReportMap = new Map<string, DailyAttendance>();
       for (const work of state.workSessions.filter(ws => ws.companyId === actor.membership.companyId && targetIds.includes(ws.employeeId) && ws.status === 'active')) {
         const locked = state.payrollPeriods.some(p => p.companyId === work.companyId && ['finalized', 'published'].includes(p.status) && work.date >= p.startDate && work.date <= p.endDate);
         const corrected = state.regularizations.some(r => r.companyId === work.companyId && r.employeeId === work.employeeId && r.date === work.date && r.status === 'approved');
-        if (!locked && !corrected) recalculateDailyAttendance(state, work.companyId, work.employeeId, clock(), work.date);
+        if (!locked && !corrected) {
+          const proj = computeDailyAttendanceRecord(state, work.companyId, work.employeeId, clock(), work.date);
+          projectedReportMap.set(`${work.employeeId}_${work.date}`, proj);
+        }
+      }
+      const allReportDaily = state.dailyAttendance.map(d => projectedReportMap.get(`${d.employeeId}_${d.date}`) || d);
+      for (const [key, proj] of projectedReportMap.entries()) {
+        if (!state.dailyAttendance.some(d => `${d.employeeId}_${d.date}` === key)) {
+          allReportDaily.push(proj);
+        }
       }
 
-      const records = state.dailyAttendance.filter(d =>
+      const records = allReportDaily.filter(d =>
         d.companyId === actor.membership.companyId &&
         targetIds.includes(d.employeeId) &&
         (!query.from || d.date >= query.from) &&

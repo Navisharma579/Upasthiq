@@ -110,6 +110,46 @@ export class MemoryStore {
     return new Store(state);
   }
 }
+const proxyCache = new WeakMap<object, object>();
+
+export function createReadOnlyProxy<T extends object>(target: T): T {
+  if (target === null || typeof target !== 'object') return target;
+  let proxy = proxyCache.get(target);
+  if (proxy) return proxy as T;
+
+  proxy = new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (Array.isArray(obj)) {
+        if (['sort', 'reverse', 'push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'copyWithin'].includes(prop as string)) {
+          return function () {
+            throw new TypeError(`Cannot call mutating method '${String(prop)}()' on read-only state during Store.read(). Use a non-mutating copy first (e.g. .slice() or .filter()).`);
+          };
+        }
+      }
+      const val = Reflect.get(obj, prop, receiver);
+      if (val !== null && typeof val === 'object') {
+        return createReadOnlyProxy(val);
+      }
+      return val;
+    },
+    set(_obj, prop) {
+      throw new TypeError(`Cannot mutate property '${String(prop)}' on read-only state during Store.read(). Mutations require Store.transaction().`);
+    },
+    deleteProperty(_obj, prop) {
+      throw new TypeError(`Cannot delete property '${String(prop)}' on read-only state during Store.read().`);
+    },
+    defineProperty() {
+      throw new TypeError('Cannot define property on read-only state during Store.read().');
+    },
+    setPrototypeOf() {
+      throw new TypeError('Cannot set prototype on read-only state during Store.read().');
+    },
+  });
+
+  proxyCache.set(target, proxy);
+  return proxy as T;
+}
+
 export class Store {
   private tail: Promise<void> = Promise.resolve();
   private lock?: FileHandle;
@@ -121,7 +161,8 @@ export class Store {
   static async openMongo(uri: string, initial: () => Promise<State>): Promise<Store> {
     const client = new MongoClient(uri, {
       maxPoolSize: 10,
-      minPoolSize: 1,
+      minPoolSize: 0,
+      maxIdleTimeMS: 10000,
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 30000,
     });
@@ -242,9 +283,9 @@ export class Store {
     if (this.stateCollection) {
       const document = await this.stateCollection.findOne({ _id: 'global_state' });
       if (!document) throw new Error('Workspace state is unavailable.');
-      return reader(document.state);
+      return reader(createReadOnlyProxy(document.state as State));
     }
-    return reader(this.state);
+    return reader(createReadOnlyProxy(this.state));
   }
 
   transaction<T>(writer: (state: State) => T | Promise<T>): Promise<T> {
