@@ -706,6 +706,23 @@ export default function App() {
         </header>
 
         <main className="workspace-content">
+          {isPrivileged && viewMode === 'employee' && (
+            <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '10px 16px', marginBottom: '20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#1e40af' }}>
+                <UserIcon size={16} />
+                <span>Viewing as <strong>Employee Self-Service (Personal Mode)</strong>. Switch to Admin Workspace to manage all employees, directory, or payroll.</span>
+              </div>
+              <button
+                type="button"
+                className="button button-primary"
+                style={{ fontSize: '12px', padding: '5px 12px', height: '30px' }}
+                onClick={() => { setViewMode('admin'); setActiveTab('overview'); }}
+              >
+                <ShieldCheck size={14} style={{ marginRight: '5px' }} />
+                Switch to Admin Workspace
+              </button>
+            </div>
+          )}
           {activeTab === 'overview' && (
             effectiveRole === 'employee' ? (
               <EmployeeDashboard
@@ -729,7 +746,7 @@ export default function App() {
           )}
 
           {activeTab === 'attendance' && (
-            <Attendance isManager={['owner', 'hr', 'manager', 'payroll_admin'].includes(effectiveRole)} session={session} />
+            <Attendance isManager={['owner', 'hr', 'manager', 'payroll_admin'].includes(role)} session={session} />
           )}
 
           {activeTab === 'shifts' && (

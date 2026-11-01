@@ -13,7 +13,19 @@ export async function createBootstrapState(email: string, password: string): Pro
   const state = emptyState();
   const companyId = randomUUID();
   const userId = randomUUID();
-  state.companies.push({ id: companyId, name: 'Upasthiq', timezone: 'Asia/Kolkata', currency: 'INR', active: true });
+  state.companies.push({
+    id: companyId,
+    name: 'Upasthiq',
+    timezone: 'Asia/Kolkata',
+    currency: 'INR',
+    active: true,
+    subscription: {
+      status: 'active',
+      planId: 'enterprise',
+      maxEmployees: 1000,
+      features: ['attendance', 'leaves', 'payroll', 'assets', 'recruitment', 'helpdesk'],
+    },
+  });
   state.users.push({ id: userId, name: 'Super Admin', email: normalizedEmail, passwordHash: await hashPassword(password), active: true });
   state.memberships.push({ id: randomUUID(), companyId, userId, role: 'owner', active: true });
   state.audit.push({ id: randomUUID(), companyId, actorId: userId, actorName: 'Super Admin', action: 'workspace.initialized', targetLabel: 'Clean workspace with one Super Admin', createdAt: new Date().toISOString(), requestId: 'local-bootstrap' });

@@ -782,6 +782,14 @@ a:hover {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.brand-title {
+  color: var(--navy, #102B55);
+}
+
+.sidebar-brand-wrap .brand-title {
+  color: #ffffff !important;
+}
+
 .sidebar-brand-wrap .brand {
   color: #ffffff;
 }

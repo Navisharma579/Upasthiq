@@ -87,3 +87,18 @@ export function decryptSecret(value: string, key: string): string {
   decipher.setAuthTag(Buffer.from(tag, 'hex'));
   return Buffer.concat([decipher.update(Buffer.from(encrypted, 'hex')), decipher.final()]).toString('utf8');
 }
+
+/**
+ * Sanitizes a spreadsheet cell to prevent CSV Formula Injection (CWE-1236).
+ * Any cell starting with `=, +, -, @, \t, \r` is prefixed with a single quote (')
+ * to force spreadsheet viewers (Excel, Google Sheets, Calc) to treat it as text.
+ * Escapes double quotes per RFC 4180.
+ */
+export function sanitizeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '""';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}

@@ -8,7 +8,42 @@ export interface TaxDeclaration {
 }
 export type EmployeeStatus = 'invited' | 'active' | 'on_leave' | 'suspended' | 'exited';
 export type EmploymentType = 'full_time' | 'part_time' | 'contract' | 'intern';
-export interface Company { id: string; name: string; timezone: string; currency: string; }
+export type SubscriptionStatus = 'trial' | 'active' | 'past_due' | 'suspended' | 'cancelled';
+export interface CompanySubscription {
+  status: SubscriptionStatus;
+  planId: 'starter' | 'professional' | 'enterprise';
+  trialEndsAt?: string;
+  currentPeriodEnd?: string;
+  maxEmployees: number;
+  features: string[];
+}
+export interface Company { id: string; name: string; timezone: string; currency: string; subscription?: CompanySubscription; }
+export interface BulkEmployeeRow {
+  employeeCode: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  department?: string;
+  designation?: string;
+  employmentType?: EmploymentType;
+  joinedOn?: string;
+  status?: EmployeeStatus;
+  office?: string;
+}
+export interface BulkImportError {
+  row: number;
+  employeeCode?: string;
+  field: string;
+  message: string;
+}
+export interface BulkImportResult {
+  dryRun: boolean;
+  totalRows: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  errors: BulkImportError[];
+  createdEmployees?: Employee[];
+}
 export interface User { id: string; name: string; email: string; role: Role; employeeId?: string; mfaEnabled: boolean; }
 export interface Session { user: User; company: Company; csrfToken: string; expiresAt: string; token?: string; mfaRequired?: boolean; }
 export interface EmployeeInput {

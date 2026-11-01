@@ -33,7 +33,7 @@ describe('Attendance Regularization and Shift Engine', () => {
         'x-csrf-token': empCsrf,
       },
       payload: {
-        date: '2026-10-05',
+        date: '2026-11-01',
         type: 'missed_punch_in',
         requestedIn: '09:15',
         requestedOut: '18:00',
@@ -58,7 +58,7 @@ describe('Attendance Regularization and Shift Engine', () => {
     expect(cancelRes.json().regularization.status).toBe('cancelled');
 
     // 4. Submit a regularization request to be approved
-    const regDate = '2026-10-06';
+    const regDate = '2026-11-01';
     const regToApproveRes = await app.inject({
       method: 'POST',
       url: '/v1/attendance/regularize',
@@ -223,7 +223,7 @@ describe('Attendance Regularization and Shift Engine', () => {
         'x-csrf-token': empCsrf,
       },
       payload: {
-        date: '2026-10-07',
+        date: '2026-11-01',
         type: 'on_duty',
         requestedIn: '10:00',
         requestedOut: '19:00',

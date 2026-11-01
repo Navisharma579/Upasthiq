@@ -19,7 +19,7 @@ export function Brand({ compact = false }: { compact?: boolean }) {
         }}
       />
       {!compact && (
-        <span style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em', color: 'var(--navy, #102B55)' }}>
+        <span className="brand-title" style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em' }}>
           Upasthiq<span className="brand-dot" style={{ color: '#16a34a' }}>.</span>
         </span>
       )}
