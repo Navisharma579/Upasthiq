@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useTransition } from 'react';
+import { Fragment, useEffect, useState, useTransition, useMemo } from 'react';
 import type { FormEvent } from 'react';
 import {
   AlertCircle,
@@ -827,25 +827,25 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
     }
   }
 
-  const filteredRoster = rosterItems.filter(item =>
+  const filteredRoster = useMemo(() => rosterItems.filter(item =>
     !rosterSearch ||
     `${item.employee?.firstName} ${item.employee?.lastName} ${item.employee?.employeeCode} ${item.employee?.department}`
       .toLowerCase()
       .includes(rosterSearch.toLowerCase())
-  );
+  ), [rosterItems, rosterSearch]);
 
-  const departments = Array.from(new Set(employees.map(e => e.department).filter(Boolean))) as string[];
+  const departments = useMemo(() => Array.from(new Set(employees.map(e => e.department).filter(Boolean))) as string[], [employees]);
 
-  const filteredHistory = historyItems.filter(h => {
+  const filteredHistory = useMemo(() => historyItems.filter(h => {
     if (historyEmployeeFilter && h.employeeId !== historyEmployeeFilter) return false;
     if (!historySearch) return true;
     const q = historySearch.toLowerCase();
     const name = `${h.employee?.firstName || ''} ${h.employee?.lastName || ''}`.toLowerCase();
     const code = h.employee?.employeeCode?.toLowerCase() || '';
     return name.includes(q) || code.includes(q);
-  });
+  }), [historyItems, historyEmployeeFilter, historySearch]);
 
-  const historyMetrics = {
+  const historyMetrics = useMemo(() => ({
     total: filteredHistory.length,
     present: filteredHistory.filter(h => h.status === 'present').length,
     late: filteredHistory.filter(h => h.status === 'late').length,
@@ -854,7 +854,7 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
     onLeave: filteredHistory.filter(h => h.status === 'on_leave').length,
     workMinutes: filteredHistory.reduce((sum, h) => sum + h.totalWorkMinutes, 0),
     payableMinutes: filteredHistory.reduce((sum, h) => sum + h.payableMinutes, 0),
-  };
+  }), [filteredHistory]);
 
   const filteredReportItems = (reportData?.items || []).filter(item => {
     if (!reportSearch) return true;

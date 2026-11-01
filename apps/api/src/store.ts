@@ -119,7 +119,12 @@ export class Store {
   constructor(private state: State = emptyState(), private readonly file?: string) {}
 
   static async openMongo(uri: string, initial: () => Promise<State>): Promise<Store> {
-    const client = new MongoClient(uri);
+    const client = new MongoClient(uri, {
+      maxPoolSize: 10,
+      minPoolSize: 1,
+      serverSelectionTimeoutMS: 5000,
+      socketTimeoutMS: 30000,
+    });
     await client.connect();
     const db = client.db();
     const collection = db.collection<StateDocument>('app_state');
