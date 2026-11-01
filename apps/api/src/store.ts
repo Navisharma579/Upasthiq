@@ -112,6 +112,25 @@ export class MemoryStore {
 }
 const proxyCache = new WeakMap<object, object>();
 
+export function normalizeState(state: State): State {
+  if (!state || typeof state !== 'object') return emptyState();
+  const keys: (keyof State)[] = [
+    'companies', 'users', 'memberships', 'employees', 'sessions', 'invitations', 'audit',
+    'locations', 'shifts', 'attendancePolicies', 'punches', 'workSessions', 'breakSessions',
+    'dailyAttendance', 'regularizations', 'leaveTypes', 'leaveLedger', 'leaveRequests',
+    'payrollPeriods', 'payslips', 'outbox', 'jobOpenings', 'applications', 'onboardingTasks',
+    'assets', 'announcements', 'tickets', 'ticketComments', 'holidays', 'documents',
+    'pushDevices', 'taxDeclarations', 'salaryAdvances', 'employeeLoans', 'payrollAdjustments',
+    'payrollSettings'
+  ];
+  for (const k of keys) {
+    if (!Array.isArray(state[k])) {
+      (state as unknown as Record<string, unknown>)[k] = [];
+    }
+  }
+  return state;
+}
+
 export function createReadOnlyProxy<T extends object>(target: T): T {
   if (target === null || typeof target !== 'object') return target;
   let proxy = proxyCache.get(target);
@@ -183,9 +202,9 @@ export class Store {
       await collection.updateOne({ _id: 'global_state' }, { $setOnInsert: { state, revision: 0 } }, { upsert: true });
       const persisted = await collection.findOne({ _id: 'global_state' });
       if (!persisted) throw new Error('Workspace initialization failed.');
-      state = persisted.state;
+      state = normalizeState(persisted.state as State);
     } else {
-      state = doc.state as State;
+      state = normalizeState(doc.state as State);
     }
     const store = new Store(state);
     store.mongoClient = client;
@@ -283,16 +302,17 @@ export class Store {
     if (this.stateCollection) {
       const document = await this.stateCollection.findOne({ _id: 'global_state' });
       if (!document) throw new Error('Workspace state is unavailable.');
-      return reader(createReadOnlyProxy(document.state as State));
+      return reader(createReadOnlyProxy(normalizeState(document.state as State)));
     }
-    return reader(createReadOnlyProxy(this.state));
+    return reader(createReadOnlyProxy(normalizeState(this.state)));
   }
 
   transaction<T>(writer: (state: State) => T | Promise<T>): Promise<T> {
     const transaction = this.tail.then(async () => {
       const document = this.stateCollection ? await this.stateCollection.findOne({ _id: 'global_state' }) : undefined;
       if (this.stateCollection && !document) throw new Error('Workspace state is unavailable.');
-      const next = structuredClone(document?.state ?? this.state);
+      const baseState = document?.state ? normalizeState(document.state as State) : normalizeState(this.state);
+      const next = structuredClone(baseState);
       const result = await writer(next);
       if (this.file) {
         const temporary = `${this.file}.tmp`;
