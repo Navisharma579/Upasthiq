@@ -352,7 +352,7 @@ export interface LeaveRosterItem {
   balances: LeaveBalanceSummary[];
 }
 
-export type PayrollStatus = 'draft' | 'calculating' | 'review' | 'approved' | 'finalized' | 'published';
+export type PayrollStatus = 'draft' | 'calculating' | 'review' | 'approved' | 'finalized' | 'published' | 'paid';
 
 export interface PayrollPeriod {
   id: string;
@@ -365,8 +365,17 @@ export interface PayrollPeriod {
   totalGross: number;
   totalNet: number;
   totalPayableDays: number;
+  totalEmployees?: number;
+  totalDeductions?: number;
+  totalPf?: number;
+  totalEsi?: number;
+  totalPt?: number;
+  totalTds?: number;
+  approvedAt?: string;
+  approvedBy?: string;
   finalizedAt?: string;
   finalizedBy?: string;
+  disbursedAt?: string;
 }
 
 export interface Payslip {
@@ -388,8 +397,109 @@ export interface Payslip {
   taxDeduction: number;
   totalDeductions: number;
   netPayable: number;
+  esiDeduction?: number;
+  ptDeduction?: number;
+  tdsDeduction?: number;
+  loanRecovery?: number;
+  advanceRecovery?: number;
+  otherDeductions?: number;
+  bonus?: number;
+  incentive?: number;
+  arrears?: number;
+  employerPf?: number;
+  employerEsi?: number;
+  paymentStatus?: 'pending' | 'submitted' | 'processed' | 'failed';
+  paymentReference?: string;
+  disbursedAt?: string;
+  componentBreakdown?: Array<{ name: string; category: 'earning' | 'deduction' | 'statutory' | 'employer'; amount: number }>;
   publishedAt?: string;
   employee?: Partial<Employee>;
+}
+
+export interface SalaryAdvance {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  amount: number;
+  disbursedAt: string;
+  reason: string;
+  recoveryMonth: number;
+  recoveryYear: number;
+  recoveredAmount: number;
+  status: 'pending' | 'approved' | 'active' | 'recovered' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LoanAccount {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  principal: number;
+  emiAmount: number;
+  tenureMonths: number;
+  disbursedAt: string;
+  reason: string;
+  recoveredAmount: number;
+  remainingBalance: number;
+  status: 'active' | 'closed' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PayrollComponentAdjustment {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  month: number;
+  year: number;
+  type: 'bonus' | 'incentive' | 'arrear' | 'recovery';
+  amount: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface CompanyPayrollSettings {
+  id: string;
+  companyId: string;
+  epfWageCeiling: number; // ₹25,000 statutory ceiling effective Sep 2026, or ₹15,000 legacy
+  epfEnabled: boolean;
+  esiWageCeiling: number; // ₹21,000
+  esiEnabled: boolean;
+  ptState: string; // 'Karnataka' | 'Maharashtra' | 'Delhi' | 'Tamil Nadu' | 'West Bengal' | 'Other'
+  ptEnabled: boolean;
+  taxRegimeDefault: 'new' | 'old';
+  updatedAt: string;
+}
+
+export interface ComplianceSummary {
+  period: { month: number; year: number; id: string };
+  epf: {
+    totalEmployees: number;
+    totalWages: number;
+    employeeShare: number;
+    employerEpf: number;
+    employerEps: number;
+    edliAdmin: number;
+    totalChallan: number;
+  };
+  esi: {
+    totalEligibleEmployees: number;
+    totalGrossWages: number;
+    employeeShare: number;
+    employerShare: number;
+    totalChallan: number;
+  };
+  pt: {
+    totalEmployees: number;
+    totalDeducted: number;
+    state: string;
+  };
+  tds: {
+    totalEmployeesDeducted: number;
+    totalTaxDeducted: number;
+    section: string;
+  };
 }
 
 export interface NotificationOutboxRecord {

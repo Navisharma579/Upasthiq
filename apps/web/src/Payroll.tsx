@@ -17,11 +17,18 @@ import {
   Users,
   Wallet,
   X,
+  Coins,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   PayrollPeriod,
   Payslip,
   Session,
+  SalaryAdvance,
+  LoanAccount,
+  ComplianceSummary,
+  Employee,
 } from '@upasthiq/contracts';
 import { api, messageOf } from './api';
 import { Drawer, Empty, ErrorNotice, Loading, SectionTitle } from './components';
@@ -36,9 +43,25 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
   const currentRole = effectiveRole ?? session.user.role;
   const isPayrollAdmin = ['owner', 'hr', 'payroll_admin'].includes(currentRole);
 
-  const [subTab, setSubTab] = useState<'payslips' | 'structure' | 'tax' | 'operations'>(
+  const [subTab, setSubTab] = useState<'payslips' | 'operations' | 'compliance' | 'advances' | 'structure' | 'tax'>(
     isPayrollAdmin ? 'operations' : 'payslips'
   );
+  const [advances, setAdvances] = useState<SalaryAdvance[]>([]);
+  const [loans, setLoans] = useState<LoanAccount[]>([]);
+  const [employeesList, setEmployeesList] = useState<Employee[]>([]);
+  const [compliancePeriodId, setCompliancePeriodId] = useState<string>('');
+  const [complianceData, setComplianceData] = useState<ComplianceSummary | null>(null);
+  const [loadingCompliance, setLoadingCompliance] = useState<boolean>(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+
+  // New Advance / Loan Modal states
+  const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
+  const [advanceEmpId, setAdvanceEmpId] = useState('');
+  const [advanceAmount, setAdvanceAmount] = useState('5000');
+  const [advanceReason, setAdvanceReason] = useState('Emergency personal advance');
+  const [advanceMonth, setAdvanceMonth] = useState(new Date().getMonth() + 1);
+  const [advanceYear, setAdvanceYear] = useState(new Date().getFullYear());
+  const [submittingAdvance, setSubmittingAdvance] = useState(false);
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [payslips, setPayslips] = useState<Payslip[]>([]);
   const [selectedPayslip, setSelectedPayslip] = useState<Payslip | null>(null);
@@ -154,6 +177,67 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
       setError(messageOf(err));
     } finally {
       setLoadingPeriodPayslips(false);
+    }
+  }
+
+  async function handleApprove(periodId: string) {
+    setApprovingId(periodId);
+    setError('');
+    try {
+      await api('/payroll/approve', {
+        method: 'POST',
+        body: { periodId, comments: 'Audited and verified against attendance snapshot' },
+      });
+      setNotice('Payroll period approved successfully! Ready for finalization and disbursement.');
+      await loadData();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
+  async function loadCompliance(pid: string) {
+    if (!pid) return;
+    setLoadingCompliance(true);
+    try {
+      const data = await api<ComplianceSummary>(`/payroll/compliance-summary?periodId=${pid}`);
+      setComplianceData(data);
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setLoadingCompliance(false);
+    }
+  }
+
+  useEffect(() => {
+    if (subTab === 'compliance' && compliancePeriodId) {
+      loadCompliance(compliancePeriodId);
+    }
+  }, [subTab, compliancePeriodId]);
+
+  async function handleCreateAdvance() {
+    if (!advanceEmpId || Number(advanceAmount) <= 0) return;
+    setSubmittingAdvance(true);
+    setError('');
+    try {
+      await api('/payroll/advances', {
+        method: 'POST',
+        body: {
+          employeeId: advanceEmpId,
+          amount: Number(advanceAmount),
+          reason: advanceReason.trim() || 'Salary advance',
+          recoveryMonth: Number(advanceMonth),
+          recoveryYear: Number(advanceYear),
+        },
+      });
+      setNotice('Salary advance disbursed successfully! Scheduled for recovery in the selected payroll run.');
+      setAdvanceModalOpen(false);
+      await loadData();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setSubmittingAdvance(false);
     }
   }
 
@@ -829,6 +913,349 @@ export function Payroll({ session, effectiveRole }: PayrollProps) {
                   description="Click 'Re-Calculate' to generate employee records."
                 />
               )}
+            </Drawer>
+          )}
+        </section>
+      )}
+
+      {/* SUBTAB: STATUTORY COMPLIANCE (PF, ESI, PT, TDS) */}
+      {subTab === 'compliance' && isPayrollAdmin && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className="panel" style={{ padding: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '18px' }}>Indian Statutory Compliance Register & Challans</h3>
+                <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--text-muted)' }}>
+                  EPF ECR (₹25,000 statutory ceiling), ESI Challan (₹21,000 threshold), State PT, and TDS under Section 392 (Income-tax Act, 2025).
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{ fontSize: '13px', fontWeight: 600 }}>Select Payroll Period:</span>
+                <select
+                  value={compliancePeriodId}
+                  onChange={e => setCompliancePeriodId(e.target.value)}
+                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '13px', fontWeight: 600 }}
+                >
+                  {periods.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {monthNames[p.month]} {p.year} ({p.status.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {loadingCompliance ? (
+            <Loading label="Generating statutory compliance breakdown…" />
+          ) : complianceData ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '20px' }}>
+              {/* EPF Card */}
+              <div className="panel" style={{ padding: '20px', borderLeft: '4px solid #102B55' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
+                  <div>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#3b82f6', textTransform: 'uppercase' }}>EPFO STATUTORY RETURN</span>
+                    <h4 style={{ margin: '4px 0 0', fontSize: '18px' }}>Provident Fund (EPF / EPS)</h4>
+                  </div>
+                  <span className="badge badge-active">{complianceData.epf.totalEmployees} Employees</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Total Covered Wages</span>
+                    <strong>{formatCurrency(complianceData.epf.totalWages)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Employee Share (12%)</span>
+                    <strong>{formatCurrency(complianceData.epf.employeeShare)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Employer EPS (8.33% Pension)</span>
+                    <strong>{formatCurrency(complianceData.epf.employerEps)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Employer EPF (3.67%)</span>
+                    <strong>{formatCurrency(complianceData.epf.employerEpf)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">EDLI & Admin Charges (1%)</span>
+                    <strong>{formatCurrency(complianceData.epf.edliAdmin)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '8px', fontWeight: 700, color: '#16a34a' }}>
+                    <span>Total EPF Challan Payable</span>
+                    <span>{formatCurrency(complianceData.epf.totalChallan)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* ESI Card */}
+              <div className="panel" style={{ padding: '20px', borderLeft: '4px solid #16A34A' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
+                  <div>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#16a34a', textTransform: 'uppercase' }}>ESIC RETURN (WAGE ≤ ₹21,000)</span>
+                    <h4 style={{ margin: '4px 0 0', fontSize: '18px' }}>State Insurance (ESI)</h4>
+                  </div>
+                  <span className="badge badge-active">{complianceData.esi.totalEligibleEmployees} Eligible</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Eligible Gross Wages</span>
+                    <strong>{formatCurrency(complianceData.esi.totalGrossWages)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Employee Contribution (1.75%)</span>
+                    <strong>{formatCurrency(complianceData.esi.employeeShare)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Employer Contribution (3.25%)</span>
+                    <strong>{formatCurrency(complianceData.esi.employerShare)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '8px', fontWeight: 700, color: '#16a34a' }}>
+                    <span>Total ESI Challan Payable</span>
+                    <span>{formatCurrency(complianceData.esi.totalChallan)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* PT Card */}
+              <div className="panel" style={{ padding: '20px', borderLeft: '4px solid #d97706' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
+                  <div>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#d97706', textTransform: 'uppercase' }}>STATE TAX JURISDICTION</span>
+                    <h4 style={{ margin: '4px 0 0', fontSize: '18px' }}>Professional Tax (PT)</h4>
+                  </div>
+                  <span className="badge badge-active">{complianceData.pt.state}</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Covered Headcount</span>
+                    <strong>{complianceData.pt.totalEmployees} employees</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Standard Deduction</span>
+                    <strong>₹200 / employee</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '8px', fontWeight: 700, color: '#16a34a' }}>
+                    <span>Total PT Remittance</span>
+                    <span>{formatCurrency(complianceData.pt.totalDeducted)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* TDS Card */}
+              <div className="panel" style={{ padding: '20px', borderLeft: '4px solid #7c3aed' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
+                  <div>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#7c3aed', textTransform: 'uppercase' }}>INCOME TAX DEPARTMENT</span>
+                    <h4 style={{ margin: '4px 0 0', fontSize: '18px' }}>Salary TDS (Monthly)</h4>
+                  </div>
+                  <span className="badge badge-active">{complianceData.tds.totalEmployeesDeducted} Deducted</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Governing Legal Section</span>
+                    <strong style={{ fontSize: '11px', color: '#1e3a8a' }}>{complianceData.tds.section}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span className="quiet-note">Standard Exemption Baseline</span>
+                    <strong>₹75,000 (New Regime)</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: '8px', fontWeight: 700, color: '#16a34a' }}>
+                    <span>Total TDS Deposit (Challan 281)</span>
+                    <span>{formatCurrency(complianceData.tds.totalTaxDeducted)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <Empty title="No compliance data available" description="Select a calculated or finalized payroll period." />
+          )}
+        </div>
+      )}
+
+      {/* SUBTAB: ADVANCES & LOANS */}
+      {subTab === 'advances' && (
+        <section className="panel">
+          <div className="directory-header">
+            <div>
+              <h2>Salary Advances & Employee Loans</h2>
+              <p>Manage emergency short-term salary advances and multi-month loan installment recoveries.</p>
+            </div>
+            {isPayrollAdmin && (
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => setAdvanceModalOpen(true)}
+              >
+                <Coins size={14} /> Disburse Salary Advance
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <h4 style={{ margin: 0, fontSize: '16px' }}>Active Salary Advances</h4>
+            {advances.length > 0 ? (
+              <div className="table-scroll">
+                <table className="directory-table">
+                  <thead>
+                    <tr>
+                      <th>Employee</th>
+                      <th>Disbursed Amount</th>
+                      <th>Recovery Period</th>
+                      <th>Recovered So Far</th>
+                      <th>Remaining</th>
+                      <th>Reason</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {advances.map(adv => (
+                      <tr key={adv.id}>
+                        <td>
+                          <strong>{employeesList.find(e => e.id === adv.employeeId)?.firstName || 'Employee'} {employeesList.find(e => e.id === adv.employeeId)?.lastName || ''}</strong>
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{formatCurrency(adv.amount)}</td>
+                        <td>{monthNames[adv.recoveryMonth]} {adv.recoveryYear}</td>
+                        <td style={{ color: '#16a34a', fontWeight: 600 }}>{formatCurrency(adv.recoveredAmount)}</td>
+                        <td style={{ color: '#dc2626', fontWeight: 600 }}>{formatCurrency(adv.amount - adv.recoveredAmount)}</td>
+                        <td className="quiet-note">{adv.reason}</td>
+                        <td>
+                          <span className={`badge badge-${adv.status === 'recovered' ? 'active' : adv.status === 'active' ? 'invited' : 'warning'}`}>
+                            {adv.status.toUpperCase()}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty title="No active salary advances" description="No advance requests or recoveries currently recorded." />
+            )}
+
+            {loans.length > 0 && (
+              <>
+                <h4 style={{ margin: '16px 0 0', fontSize: '16px' }}>Employee Loans</h4>
+                <div className="table-scroll">
+                  <table className="directory-table">
+                    <thead>
+                      <tr>
+                        <th>Employee</th>
+                        <th>Principal</th>
+                        <th>Monthly EMI</th>
+                        <th>Tenure</th>
+                        <th>Recovered</th>
+                        <th>Remaining Balance</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loans.map(loan => (
+                        <tr key={loan.id}>
+                          <td>
+                            <strong>{employeesList.find(e => e.id === loan.employeeId)?.firstName || 'Employee'}</strong>
+                          </td>
+                          <td style={{ fontWeight: 600 }}>{formatCurrency(loan.principal)}</td>
+                          <td style={{ fontWeight: 600, color: '#dc2626' }}>{formatCurrency(loan.emiAmount)}</td>
+                          <td>{loan.tenureMonths} Months</td>
+                          <td style={{ color: '#16a34a' }}>{formatCurrency(loan.recoveredAmount)}</td>
+                          <td style={{ fontWeight: 700 }}>{formatCurrency(loan.remainingBalance)}</td>
+                          <td>
+                            <span className="badge badge-active">{loan.status.toUpperCase()}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* DISBURSE ADVANCE MODAL */}
+          {advanceModalOpen && (
+            <Drawer
+              title="Disburse Salary Advance"
+              subtitle="Record emergency advance for automatic deduction in payroll run"
+              close={() => setAdvanceModalOpen(false)}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '420px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Select Employee *</label>
+                  <select
+                    className="text-input"
+                    value={advanceEmpId}
+                    onChange={e => setAdvanceEmpId(e.target.value)}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  >
+                    {employeesList.map(e => (
+                      <option key={e.id} value={e.id}>{e.firstName} {e.lastName} ({e.employeeCode})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Advance Amount (₹) *</label>
+                  <input
+                    type="number"
+                    className="text-input"
+                    value={advanceAmount}
+                    onChange={e => setAdvanceAmount(e.target.value)}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Recovery Payroll Month *</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '8px' }}>
+                    <select
+                      className="text-input"
+                      value={advanceMonth}
+                      onChange={e => setAdvanceMonth(Number(e.target.value))}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                    >
+                      {monthNames.map((name, idx) => idx > 0 && (
+                        <option key={idx} value={idx}>{name}</option>
+                      ))}
+                    </select>
+                    <select
+                      className="text-input"
+                      value={advanceYear}
+                      onChange={e => setAdvanceYear(Number(e.target.value))}
+                      style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                    >
+                      {[2025, 2026, 2027].map(yr => (
+                        <option key={yr} value={yr}>{yr}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Disbursement Reason / Justification</label>
+                  <input
+                    type="text"
+                    className="text-input"
+                    value={advanceReason}
+                    onChange={e => setAdvanceReason(e.target.value)}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={submittingAdvance}
+                    onClick={handleCreateAdvance}
+                  >
+                    {submittingAdvance ? 'Recording…' : 'Confirm & Disburse'}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    onClick={() => setAdvanceModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             </Drawer>
           )}
         </section>

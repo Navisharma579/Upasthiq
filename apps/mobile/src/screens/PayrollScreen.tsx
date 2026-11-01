@@ -153,6 +153,25 @@ export function PayrollScreen({ session, onError, onBack }: PayrollScreenProps) 
   }
 
   // Handle Finalize & Publish Payroll
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+
+  async function handleApprovePeriod(period: PayrollPeriod) {
+    setApprovingId(period.id);
+    setRunError('');
+    try {
+      await api('/payroll/approve', {
+        method: 'POST',
+        body: { periodId: period.id, comments: 'Approved via Mobile HR Operations' },
+      });
+      setSuccessNotice('Payroll approved! Ready to finalize and publish.');
+      await loadData(true);
+    } catch (caught) {
+      await onError(caught);
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
   async function handleFinalizePeriod(period: PayrollPeriod) {
     Alert.alert(
       'Finalize & Publish Payroll',

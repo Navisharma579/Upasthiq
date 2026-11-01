@@ -6,6 +6,7 @@ import type {
   AttendanceRegularization, LeaveType, LeaveLedgerEntry, LeaveRequest, PayrollPeriod, Payslip, NotificationOutboxRecord,
   WorkSession, BreakSession, JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
   CompanyHoliday, EmployeeDocument, TaxDeclaration, PushDevice,
+  SalaryAdvance, LoanAccount, PayrollComponentAdjustment, CompanyPayrollSettings,
 } from '@upasthiq/contracts';
 
 
@@ -51,6 +52,10 @@ export interface State {
   documents: EmployeeDocument[];
   taxDeclarations?: TaxDeclaration[];
   pushDevices?: PushDevice[];
+  salaryAdvances?: SalaryAdvance[];
+  employeeLoans?: LoanAccount[];
+  payrollAdjustments?: PayrollComponentAdjustment[];
+  payrollSettings?: CompanyPayrollSettings[];
 }
 
 export const emptyState = (): State => ({
@@ -87,6 +92,10 @@ export const emptyState = (): State => ({
   holidays: [],
   documents: [],
   pushDevices: [],
+  salaryAdvances: [],
+  employeeLoans: [],
+  payrollAdjustments: [],
+  payrollSettings: [],
 });
 
 

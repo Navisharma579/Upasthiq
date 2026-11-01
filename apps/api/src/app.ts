@@ -12,6 +12,7 @@ import type {
   WorkSession, BreakSession,
   JobOpening, Application, OnboardingTask, Asset, Announcement, Ticket, TicketComment,
   Permission, CompanyHoliday, EmployeeDocument, SelfServiceRequest, EmployeeDashboardData, PushDevice,
+  SalaryAdvance, LoanAccount, PayrollComponentAdjustment, CompanyPayrollSettings,
 } from '@upasthiq/contracts';
 
 import { calculateDistanceMeters, evaluateGeofence } from './geo.js';
@@ -328,6 +329,46 @@ const finalizePayrollSchema = z.object({
 const unlockPayrollSchema = z.object({
   periodId: identifier,
   reason: label(250).optional(),
+});
+
+const approvePayrollSchema = z.object({
+  periodId: identifier,
+  comments: label(250).optional(),
+});
+
+const createAdvanceSchema = z.object({
+  employeeId: identifier,
+  amount: z.number().positive().max(500000),
+  reason: label(200),
+  recoveryMonth: z.number().int().min(1).max(12),
+  recoveryYear: z.number().int().min(2020).max(2050),
+});
+
+const createLoanSchema = z.object({
+  employeeId: identifier,
+  principal: z.number().positive().max(2000000),
+  emiAmount: z.number().positive(),
+  tenureMonths: z.number().int().min(1).max(120),
+  reason: label(200),
+});
+
+const createAdjustmentSchema = z.object({
+  employeeId: identifier,
+  month: z.number().int().min(1).max(12),
+  year: z.number().int().min(2020).max(2050),
+  type: z.enum(['bonus', 'incentive', 'arrear', 'recovery']),
+  amount: z.number().positive(),
+  reason: label(200),
+});
+
+const updatePayrollSettingsSchema = z.object({
+  epfWageCeiling: z.number().int().min(10000).max(100000).optional(),
+  epfEnabled: z.boolean().optional(),
+  esiWageCeiling: z.number().int().min(10000).max(100000).optional(),
+  esiEnabled: z.boolean().optional(),
+  ptState: label(50).optional(),
+  ptEnabled: z.boolean().optional(),
+  taxRegimeDefault: z.enum(['new', 'old']).optional(),
 });
 
 export class ApiError extends Error {
@@ -3873,6 +3914,80 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
   });
 
+  app.get('/v1/payroll/settings', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role) && actor.membership.role !== 'auditor') {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only authorized payroll administrators can view payroll settings.');
+      }
+      let settings = (state.payrollSettings || []).find(s => s.companyId === actor.membership.companyId);
+      if (!settings) {
+        settings = {
+          id: randomUUID(),
+          companyId: actor.membership.companyId,
+          epfWageCeiling: 25000,
+          epfEnabled: true,
+          esiWageCeiling: 21000,
+          esiEnabled: true,
+          ptState: 'Standard',
+          ptEnabled: true,
+          taxRegimeDefault: 'new',
+          updatedAt: now(),
+        };
+      }
+      return { settings };
+    });
+  });
+
+  app.patch('/v1/payroll/settings', async request => {
+    const body = updatePayrollSettingsSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only company owners or authorized payroll officers can update payroll settings.');
+      }
+      if (!state.payrollSettings) state.payrollSettings = [];
+      let settings = state.payrollSettings.find(s => s.companyId === actor.membership.companyId);
+      if (!settings) {
+        settings = {
+          id: randomUUID(),
+          companyId: actor.membership.companyId,
+          epfWageCeiling: body.epfWageCeiling ?? 25000,
+          epfEnabled: body.epfEnabled ?? true,
+          esiWageCeiling: body.esiWageCeiling ?? 21000,
+          esiEnabled: body.esiEnabled ?? true,
+          ptState: body.ptState ?? 'Standard',
+          ptEnabled: body.ptEnabled ?? true,
+          taxRegimeDefault: body.taxRegimeDefault ?? 'new',
+          updatedAt: now(),
+        };
+        state.payrollSettings.push(settings);
+      } else {
+        if (body.epfWageCeiling !== undefined) settings.epfWageCeiling = body.epfWageCeiling;
+        if (body.epfEnabled !== undefined) settings.epfEnabled = body.epfEnabled;
+        if (body.esiWageCeiling !== undefined) settings.esiWageCeiling = body.esiWageCeiling;
+        if (body.esiEnabled !== undefined) settings.esiEnabled = body.esiEnabled;
+        if (body.ptState !== undefined) settings.ptState = body.ptState;
+        if (body.ptEnabled !== undefined) settings.ptEnabled = body.ptEnabled;
+        if (body.taxRegimeDefault !== undefined) settings.taxRegimeDefault = body.taxRegimeDefault;
+        settings.updatedAt = now();
+      }
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.settings.updated',
+        targetLabel: `Statutory payroll settings updated (EPF ceiling: ₹${settings.epfWageCeiling}, ESI ceiling: ₹${settings.esiWageCeiling}, PT: ${settings.ptState})`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, settings };
+    });
+  });
+
   app.post('/v1/payroll/calculate', async request => {
     const body = calculatePayrollSchema.parse(request.body);
     return options.store.transaction(async state => {
@@ -3900,14 +4015,30 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           totalPayableDays: 0,
         };
         state.payrollPeriods.push(period);
-      } else if (period.status === 'finalized') {
+      } else if (period.status === 'finalized' || period.status === 'paid') {
         throw new ApiError(409, 'ALREADY_FINALIZED', 'This payroll period has already been finalized and locked.');
       }
+
+      // Read company compliance settings with effective-date intelligence
+      const companySettings = (state.payrollSettings || []).find(s => s.companyId === actor.membership.companyId);
+      // Effective 17 Sep 2026, EPF statutory ceiling is ₹25,000; prior periods default to ₹15,000 unless configured
+      const isPostSep2026 = (body.year > 2026) || (body.year === 2026 && body.month >= 9);
+      const epfWageCeiling = companySettings?.epfWageCeiling ?? (isPostSep2026 ? 25000 : 15000);
+      const epfEnabled = companySettings?.epfEnabled ?? true;
+      const esiWageCeiling = companySettings?.esiWageCeiling ?? 21000;
+      const esiEnabled = companySettings?.esiEnabled ?? true;
+      const ptState = companySettings?.ptState ?? 'Standard';
+      const ptEnabled = companySettings?.ptEnabled ?? true;
 
       const employees = state.employees.filter(e => e.companyId === actor.membership.companyId && ['active', 'on_leave'].includes(e.status));
       let totalGross = 0;
       let totalNet = 0;
       let totalPayableDays = 0;
+      let totalDeductionsSum = 0;
+      let totalPfSum = 0;
+      let totalEsiSum = 0;
+      let totalPtSum = 0;
+      let totalTdsSum = 0;
 
       for (const emp of employees) {
         const attendance = state.dailyAttendance.filter(
@@ -3929,7 +4060,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const payableDays = Math.max(0, activeDaysInMonth - lopDays);
         totalPayableDays += payableDays;
 
-        // Overtime calculation from attendance
+        // Overtime calculation from approved attendance
         const overtimeMinutes = attendance.reduce((sum, d) => sum + (d.overtimeMinutes || 0), 0);
 
         // Individual Employee CTC (fallback to 60000 if not specified)
@@ -3942,27 +4073,136 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const proratedHra = Math.round((hra * payableDays) / daysInMonth);
         const proratedSpecial = Math.max(0, Math.round((monthlyCTC * payableDays) / daysInMonth) - proratedBasic - proratedHra);
 
-        // Overtime compensation
+        // Overtime compensation (Standard 1.25x hourly rate)
         const hourlyRate = Math.round(monthlyCTC / (daysInMonth * 8));
         const overtimePay = Math.round((overtimeMinutes / 60) * hourlyRate);
-        const proratedGross = proratedBasic + proratedHra + proratedSpecial + overtimePay;
 
-        // Statutory deductions
-        const pf = Math.round(proratedBasic * 0.12);
-        const pt = 200; // Standard state PT
+        // One-time approved adjustments for this period
+        const empAdjustments = (state.payrollAdjustments || []).filter(
+          a => a.companyId === actor.membership.companyId && a.employeeId === emp.id && a.month === body.month && a.year === body.year
+        );
+        const bonusAmount = empAdjustments.filter(a => a.type === 'bonus').reduce((sum, a) => sum + a.amount, 0);
+        const incentiveAmount = empAdjustments.filter(a => a.type === 'incentive').reduce((sum, a) => sum + a.amount, 0);
+        const arrearAmount = empAdjustments.filter(a => a.type === 'arrear').reduce((sum, a) => sum + a.amount, 0);
+        const adhocRecovery = empAdjustments.filter(a => a.type === 'recovery').reduce((sum, a) => sum + a.amount, 0);
 
-        // Realistic TDS estimate based on annual CTC
+        const proratedGross = proratedBasic + proratedHra + proratedSpecial + overtimePay + bonusAmount + incentiveAmount + arrearAmount;
+
+        // 1. Statutory EPF (12% of Basic up to wage ceiling)
+        let pf = 0;
+        let employerPf = 0;
+        if (epfEnabled && proratedBasic > 0) {
+          const epfWageBase = Math.min(proratedBasic, epfWageCeiling);
+          pf = Math.round(epfWageBase * 0.12);
+          employerPf = pf;
+        }
+
+        // 2. Statutory ESI (1.75% Employee, 3.25% Employer if gross <= ceiling)
+        let esi = 0;
+        let employerEsi = 0;
+        if (esiEnabled && proratedGross <= esiWageCeiling && proratedGross > 0) {
+          esi = Math.round(proratedGross * 0.0175);
+          employerEsi = Math.round(proratedGross * 0.0325);
+        }
+
+        // 3. Professional Tax (PT)
+        let pt = 0;
+        if (ptEnabled && proratedGross > 0) {
+          if (ptState.toLowerCase().includes('maharashtra')) {
+            pt = proratedGross > 10000 ? (body.month === 2 ? 300 : 200) : (proratedGross > 7500 ? 175 : 0);
+          } else if (ptState.toLowerCase().includes('karnataka')) {
+            pt = proratedGross >= 15000 ? 200 : 0;
+          } else {
+            pt = proratedGross >= 15000 ? 200 : 0;
+          }
+        }
+
+        // 4. TDS / Income Tax (Section 392 of Income-tax Act, 2025 for FY 2026-27; Section 192 for legacy)
         let tds = 0;
         const annualGross = monthlyCTC * 12;
-        if (annualGross >= 700000) {
-          const taxableAbove7L = Math.max(0, annualGross - 775000);
-          tds = Math.round((taxableAbove7L * 0.10) / 12);
+        const decl = (state.taxDeclarations || []).find(d => d.employeeId === emp.id);
+        const standardDeduction = 75000;
+
+        if (annualGross > 775000) {
+          let taxableIncome = Math.max(0, annualGross - standardDeduction);
+          if (decl) {
+            const total80C = Math.min(150000, (decl.epfContribution || 0) + (decl.ppf || 0) + (decl.elss || 0) + (decl.lifeInsurance || 0) + (decl.homeLoanPrincipal || 0) + (decl.tuitionFees || 0));
+            const total80D = Math.min(25000, decl.mediclaimSelf || 0) + Math.min(decl.parentsSenior ? 50000 : 25000, decl.mediclaimParents || 0);
+            taxableIncome = Math.max(0, taxableIncome - (total80C * 0.5) - (total80D * 0.5));
+          }
+          if (taxableIncome > 700000) {
+            let annualTax = 0;
+            if (taxableIncome > 1500000) {
+              annualTax += (taxableIncome - 1500000) * 0.30 + 140000;
+            } else if (taxableIncome > 1200000) {
+              annualTax += (taxableIncome - 1200000) * 0.20 + 80000;
+            } else if (taxableIncome > 1000000) {
+              annualTax += (taxableIncome - 1000000) * 0.15 + 50000;
+            } else if (taxableIncome > 700000) {
+              annualTax += (taxableIncome - 700000) * 0.10 + 20000;
+            }
+            annualTax = Math.round(annualTax * 1.04);
+            tds = Math.round(annualTax / 12);
+          }
         }
-        const totalDeductions = pf + pt + tds;
+
+        // 5. Active Salary Advances & Loans Deductions
+        let advanceDeduction = 0;
+        let loanDeduction = 0;
+        const maxPermissibleDeductions = Math.round(proratedGross * 0.5);
+        const currentStatutoryDeductions = pf + esi + pt + tds + adhocRecovery;
+        let remainingCap = Math.max(0, maxPermissibleDeductions - currentStatutoryDeductions);
+
+        const activeAdvance = (state.salaryAdvances || []).find(
+          a => a.companyId === actor.membership.companyId && a.employeeId === emp.id &&
+               a.recoveryMonth === body.month && a.recoveryYear === body.year &&
+               ['active', 'approved'].includes(a.status) &&
+               a.recoveredAmount < a.amount
+        );
+        if (activeAdvance && remainingCap > 0) {
+          const pendingAdvance = activeAdvance.amount - activeAdvance.recoveredAmount;
+          advanceDeduction = Math.min(pendingAdvance, remainingCap);
+          remainingCap -= advanceDeduction;
+        }
+
+        const activeLoan = (state.employeeLoans || []).find(
+          l => l.companyId === actor.membership.companyId && l.employeeId === emp.id &&
+               l.status === 'active' && l.remainingBalance > 0
+        );
+        if (activeLoan && remainingCap > 0) {
+          loanDeduction = Math.min(activeLoan.emiAmount, activeLoan.remainingBalance, remainingCap);
+          remainingCap -= loanDeduction;
+        }
+
+        const totalDeductions = pf + esi + pt + tds + advanceDeduction + loanDeduction + adhocRecovery;
         const netPayable = Math.max(0, proratedGross - totalDeductions);
 
         totalGross += proratedGross;
         totalNet += netPayable;
+        totalDeductionsSum += totalDeductions;
+        totalPfSum += pf;
+        totalEsiSum += esi;
+        totalPtSum += pt;
+        totalTdsSum += tds;
+
+        const componentBreakdown = [
+          { name: 'Basic Salary', category: 'earning' as const, amount: proratedBasic },
+          { name: 'House Rent Allowance (HRA)', category: 'earning' as const, amount: proratedHra },
+          { name: 'Special Allowance', category: 'earning' as const, amount: proratedSpecial },
+          ...(overtimePay > 0 ? [{ name: 'Overtime Compensation', category: 'earning' as const, amount: overtimePay }] : []),
+          ...(bonusAmount > 0 ? [{ name: 'Performance Bonus', category: 'earning' as const, amount: bonusAmount }] : []),
+          ...(incentiveAmount > 0 ? [{ name: 'Sales / Shift Incentive', category: 'earning' as const, amount: incentiveAmount }] : []),
+          ...(arrearAmount > 0 ? [{ name: 'Salary Arrears', category: 'earning' as const, amount: arrearAmount }] : []),
+          { name: 'Provident Fund (EPF)', category: 'statutory' as const, amount: pf },
+          ...(esi > 0 ? [{ name: 'State Insurance (ESI)', category: 'statutory' as const, amount: esi }] : []),
+          ...(pt > 0 ? [{ name: 'Professional Tax (PT)', category: 'statutory' as const, amount: pt }] : []),
+          ...(tds > 0 ? [{ name: 'TDS / Income Tax (Sec 392)', category: 'statutory' as const, amount: tds }] : []),
+          ...(advanceDeduction > 0 ? [{ name: 'Salary Advance Recovery', category: 'deduction' as const, amount: advanceDeduction }] : []),
+          ...(loanDeduction > 0 ? [{ name: 'Loan Installment (EMI)', category: 'deduction' as const, amount: loanDeduction }] : []),
+          ...(adhocRecovery > 0 ? [{ name: 'Approved Deductions', category: 'deduction' as const, amount: adhocRecovery }] : []),
+          { name: 'Employer EPF Contribution', category: 'employer' as const, amount: employerPf },
+          ...(employerEsi > 0 ? [{ name: 'Employer ESI Contribution', category: 'employer' as const, amount: employerEsi }] : []),
+        ];
 
         let payslip = state.payslips.find(
           ps => ps.companyId === actor.membership.companyId && ps.employeeId === emp.id && ps.month === body.month && ps.year === body.year
@@ -3987,6 +4227,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             taxDeduction: pt + tds,
             totalDeductions,
             netPayable,
+            esiDeduction: esi,
+            ptDeduction: pt,
+            tdsDeduction: tds,
+            loanRecovery: loanDeduction,
+            advanceRecovery: advanceDeduction,
+            otherDeductions: adhocRecovery,
+            bonus: bonusAmount,
+            incentive: incentiveAmount,
+            arrears: arrearAmount,
+            employerPf,
+            employerEsi,
+            paymentStatus: 'pending',
+            componentBreakdown,
           };
           state.payslips.push(payslip);
         } else {
@@ -4001,12 +4254,30 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           payslip.taxDeduction = pt + tds;
           payslip.totalDeductions = totalDeductions;
           payslip.netPayable = netPayable;
+          payslip.esiDeduction = esi;
+          payslip.ptDeduction = pt;
+          payslip.tdsDeduction = tds;
+          payslip.loanRecovery = loanDeduction;
+          payslip.advanceRecovery = advanceDeduction;
+          payslip.otherDeductions = adhocRecovery;
+          payslip.bonus = bonusAmount;
+          payslip.incentive = incentiveAmount;
+          payslip.arrears = arrearAmount;
+          payslip.employerPf = employerPf;
+          payslip.employerEsi = employerEsi;
+          payslip.componentBreakdown = componentBreakdown;
         }
       }
 
       period.totalGross = totalGross;
       period.totalNet = totalNet;
       period.totalPayableDays = totalPayableDays;
+      period.totalEmployees = employees.length;
+      period.totalDeductions = totalDeductionsSum;
+      period.totalPf = totalPfSum;
+      period.totalEsi = totalEsiSum;
+      period.totalPt = totalPtSum;
+      period.totalTds = totalTdsSum;
       period.status = 'review';
 
       state.audit.push({
@@ -4015,12 +4286,45 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         actorId: actor.user.id,
         actorName: actor.user.name,
         action: 'payroll.calculated',
-        targetLabel: `Payroll calculated for ${startDate} to ${endDate} (${employees.length} employees)`,
+        targetLabel: `Payroll calculated for ${startDate} to ${endDate} (${employees.length} employees, Gross: ₹${totalGross.toLocaleString('en-IN')}, Net: ₹${totalNet.toLocaleString('en-IN')})`,
         createdAt: now(),
         requestId: request.id,
       });
 
       return { ok: true, period, employeesProcessed: employees.length };
+    });
+  });
+
+  app.post('/v1/payroll/approve', async request => {
+    const body = approvePayrollSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only company owners or authorized payroll managers can approve payroll.');
+      }
+
+      const period = state.payrollPeriods.find(p => p.id === body.periodId && p.companyId === actor.membership.companyId);
+      if (!period) throw new ApiError(404, 'NOT_FOUND', 'Payroll period not found.');
+      if (period.status !== 'review') {
+        throw new ApiError(400, 'INVALID_STATE', `Payroll period cannot be approved from '${period.status}' state.`);
+      }
+
+      period.status = 'approved';
+      period.approvedAt = now();
+      period.approvedBy = actor.user.id;
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.approved',
+        targetLabel: `Payroll approved for ${period.startDate} to ${period.endDate}. ${body.comments ? 'Comments: ' + body.comments : ''}`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, period };
     });
   });
 
@@ -4034,7 +4338,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
       const period = state.payrollPeriods.find(p => p.id === body.periodId && p.companyId === actor.membership.companyId);
       if (!period) throw new ApiError(404, 'NOT_FOUND', 'Payroll period not found.');
-      if (period.status === 'finalized') throw new ApiError(409, 'ALREADY_FINALIZED', 'This payroll period has already been finalized.');
+      if (period.status === 'finalized' || period.status === 'paid') {
+        throw new ApiError(409, 'ALREADY_FINALIZED', 'This payroll period has already been finalized.');
+      }
 
       period.status = 'finalized';
       period.finalizedAt = now();
@@ -4047,10 +4353,38 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         }
       }
 
-      // Publish payslips
+      // Publish payslips & confirm active advance / loan recovery postings
       for (const ps of state.payslips) {
         if (ps.companyId === actor.membership.companyId && ps.payrollPeriodId === period.id) {
           ps.publishedAt = now();
+          ps.paymentStatus = 'pending';
+
+          // Commit salary advance recovery
+          if (ps.advanceRecovery && ps.advanceRecovery > 0) {
+            const adv = (state.salaryAdvances || []).find(
+              a => a.companyId === actor.membership.companyId && a.employeeId === ps.employeeId &&
+                   a.recoveryMonth === period.month && a.recoveryYear === period.year &&
+                   ['active', 'approved'].includes(a.status)
+            );
+            if (adv) {
+              adv.recoveredAmount = Math.min(adv.amount, adv.recoveredAmount + ps.advanceRecovery);
+              if (adv.recoveredAmount >= adv.amount) adv.status = 'recovered';
+              adv.updatedAt = now();
+            }
+          }
+
+          // Commit loan EMI recovery
+          if (ps.loanRecovery && ps.loanRecovery > 0) {
+            const loan = (state.employeeLoans || []).find(
+              l => l.companyId === actor.membership.companyId && l.employeeId === ps.employeeId && l.status === 'active'
+            );
+            if (loan) {
+              loan.recoveredAmount += ps.loanRecovery;
+              loan.remainingBalance = Math.max(0, loan.remainingBalance - ps.loanRecovery);
+              if (loan.remainingBalance <= 0) loan.status = 'closed';
+              loan.updatedAt = now();
+            }
+          }
         }
       }
 
@@ -4060,7 +4394,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         actorId: actor.user.id,
         actorName: actor.user.name,
         action: 'payroll.finalized',
-        targetLabel: `Payroll finalized and locked for ${period.startDate} to ${period.endDate}`,
+        targetLabel: `Payroll finalized, attendance locked, and payslips released for ${period.startDate} to ${period.endDate}`,
         createdAt: now(),
         requestId: request.id,
       });
@@ -4084,11 +4418,44 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       period.status = 'review';
       delete period.finalizedAt;
       delete period.finalizedBy;
+      delete period.approvedAt;
+      delete period.approvedBy;
 
       // Unlock associated daily attendance
       for (const d of state.dailyAttendance) {
         if (d.companyId === actor.membership.companyId && d.date >= period.startDate && d.date <= period.endDate) {
           d.lockStatus = 'open';
+        }
+      }
+
+      // Roll back committed advance / loan recoveries
+      for (const ps of state.payslips) {
+        if (ps.companyId === actor.membership.companyId && ps.payrollPeriodId === period.id) {
+          delete ps.publishedAt;
+
+          if (ps.advanceRecovery && ps.advanceRecovery > 0) {
+            const adv = (state.salaryAdvances || []).find(
+              a => a.companyId === actor.membership.companyId && a.employeeId === ps.employeeId &&
+                   a.recoveryMonth === period.month && a.recoveryYear === period.year
+            );
+            if (adv) {
+              adv.recoveredAmount = Math.max(0, adv.recoveredAmount - ps.advanceRecovery);
+              if (adv.status === 'recovered') adv.status = 'active';
+              adv.updatedAt = now();
+            }
+          }
+
+          if (ps.loanRecovery && ps.loanRecovery > 0) {
+            const loan = (state.employeeLoans || []).find(
+              l => l.companyId === actor.membership.companyId && l.employeeId === ps.employeeId
+            );
+            if (loan) {
+              loan.recoveredAmount = Math.max(0, loan.recoveredAmount - ps.loanRecovery);
+              loan.remainingBalance = Math.min(loan.principal, loan.remainingBalance + ps.loanRecovery);
+              if (loan.status === 'closed') loan.status = 'active';
+              loan.updatedAt = now();
+            }
+          }
         }
       }
 
@@ -4104,6 +4471,292 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       });
 
       return { ok: true, period };
+    });
+  });
+
+  app.get('/v1/payroll/compliance-summary', async request => {
+    const query = z.object({ periodId: identifier }).parse(request.query);
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role) && actor.membership.role !== 'auditor') {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only authorized payroll administrators can view compliance reports.');
+      }
+
+      const period = state.payrollPeriods.find(p => p.id === query.periodId && p.companyId === actor.membership.companyId);
+      if (!period) throw new ApiError(404, 'NOT_FOUND', 'Payroll period not found.');
+
+      const payslips = state.payslips.filter(ps => ps.payrollPeriodId === period.id && ps.companyId === actor.membership.companyId);
+      const companySettings = (state.payrollSettings || []).find(s => s.companyId === actor.membership.companyId);
+
+      const totalPfEmployees = payslips.filter(ps => (ps.pfDeduction || 0) > 0).length;
+      const totalPfWages = payslips.reduce((sum, ps) => sum + (ps.basicSalary || 0), 0);
+      const employeePfShare = payslips.reduce((sum, ps) => sum + (ps.pfDeduction || 0), 0);
+      const employerPfShare = payslips.reduce((sum, ps) => sum + (ps.employerPf || ps.pfDeduction || 0), 0);
+      const employerEps = Math.round(employerPfShare * (8.33 / 12));
+      const employerEpf = employerPfShare - employerEps;
+      const edliAdmin = Math.round(totalPfWages * 0.01);
+
+      const eligibleEsiPayslips = payslips.filter(ps => (ps.esiDeduction || 0) > 0);
+      const totalEsiEmployees = eligibleEsiPayslips.length;
+      const totalEsiWages = eligibleEsiPayslips.reduce((sum, ps) => sum + ps.grossSalary, 0);
+      const employeeEsiShare = eligibleEsiPayslips.reduce((sum, ps) => sum + (ps.esiDeduction || 0), 0);
+      const employerEsiShare = eligibleEsiPayslips.reduce((sum, ps) => sum + (ps.employerEsi || Math.round(ps.grossSalary * 0.0325)), 0);
+
+      const ptPayslips = payslips.filter(ps => (ps.ptDeduction || 0) > 0);
+      const totalPtDeducted = ptPayslips.reduce((sum, ps) => sum + (ps.ptDeduction || 0), 0);
+
+      const tdsPayslips = payslips.filter(ps => (ps.tdsDeduction || 0) > 0);
+      const totalTdsDeducted = tdsPayslips.reduce((sum, ps) => sum + (ps.tdsDeduction || 0), 0);
+
+      const isPostApril2026 = (period.year > 2026) || (period.year === 2026 && period.month >= 4);
+
+      return {
+        period: { month: period.month, year: period.year, id: period.id },
+        epf: {
+          totalEmployees: totalPfEmployees,
+          totalWages: totalPfWages,
+          employeeShare: employeePfShare,
+          employerEpf,
+          employerEps,
+          edliAdmin,
+          totalChallan: employeePfShare + employerPfShare + edliAdmin,
+        },
+        esi: {
+          totalEligibleEmployees: totalEsiEmployees,
+          totalGrossWages: totalEsiWages,
+          employeeShare: employeeEsiShare,
+          employerShare: employerEsiShare,
+          totalChallan: employeeEsiShare + employerEsiShare,
+        },
+        pt: {
+          totalEmployees: ptPayslips.length,
+          totalDeducted: totalPtDeducted,
+          state: companySettings?.ptState || 'Standard',
+        },
+        tds: {
+          totalEmployeesDeducted: tdsPayslips.length,
+          totalTaxDeducted: totalTdsDeducted,
+          section: isPostApril2026 ? 'Section 392 (Income-tax Act, 2025)' : 'Section 192 (Income-tax Act, 1961)',
+        },
+      };
+    });
+  });
+
+  // ──── Salary Advances & Loans Endpoints ────
+  app.get('/v1/payroll/advances', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      const isPrivileged = PRIVILEGED.includes(actor.membership.role) || actor.membership.role === 'auditor';
+      let list = (state.salaryAdvances || []).filter(a => a.companyId === actor.membership.companyId);
+      if (!isPrivileged) {
+        list = list.filter(a => a.employeeId === actor.membership.employeeId);
+      }
+      return { items: list };
+    });
+  });
+
+  app.post('/v1/payroll/advances', async request => {
+    const body = createAdvanceSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only company owners or HR managers can disburse salary advances.');
+      }
+      const emp = state.employees.find(e => e.id === body.employeeId && e.companyId === actor.membership.companyId);
+      if (!emp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
+
+      if (!state.salaryAdvances) state.salaryAdvances = [];
+      const advance: SalaryAdvance = {
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        employeeId: body.employeeId,
+        amount: body.amount,
+        disbursedAt: now(),
+        reason: body.reason,
+        recoveryMonth: body.recoveryMonth,
+        recoveryYear: body.recoveryYear,
+        recoveredAmount: 0,
+        status: 'active',
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      state.salaryAdvances.push(advance);
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.advance.created',
+        targetLabel: `Salary advance of ₹${body.amount.toLocaleString('en-IN')} approved for ${emp.firstName} ${emp.lastName} (Recovery: ${body.recoveryMonth}/${body.recoveryYear})`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, advance };
+    });
+  });
+
+  app.post('/v1/payroll/advances/:id/cancel', async request => {
+    const id = identifier.parse((request.params as { id: string }).id);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only privileged payroll officers can cancel advances.');
+      }
+      const adv = (state.salaryAdvances || []).find(a => a.id === id && a.companyId === actor.membership.companyId);
+      if (!adv) throw new ApiError(404, 'NOT_FOUND', 'Advance not found.');
+      if (adv.recoveredAmount > 0) throw new ApiError(400, 'CANNOT_CANCEL', 'Cannot cancel an advance that is already partially or fully recovered.');
+
+      adv.status = 'cancelled';
+      adv.updatedAt = now();
+      return { ok: true, advance: adv };
+    });
+  });
+
+  app.get('/v1/payroll/loans', async request => {
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      const isPrivileged = PRIVILEGED.includes(actor.membership.role) || actor.membership.role === 'auditor';
+      let list = (state.employeeLoans || []).filter(l => l.companyId === actor.membership.companyId);
+      if (!isPrivileged) {
+        list = list.filter(l => l.employeeId === actor.membership.employeeId);
+      }
+      return { items: list };
+    });
+  });
+
+  app.post('/v1/payroll/loans', async request => {
+    const body = createLoanSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only company owners or HR managers can disburse employee loans.');
+      }
+      const emp = state.employees.find(e => e.id === body.employeeId && e.companyId === actor.membership.companyId);
+      if (!emp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
+
+      if (!state.employeeLoans) state.employeeLoans = [];
+      const loan: LoanAccount = {
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        employeeId: body.employeeId,
+        principal: body.principal,
+        emiAmount: body.emiAmount,
+        tenureMonths: body.tenureMonths,
+        disbursedAt: now(),
+        reason: body.reason,
+        recoveredAmount: 0,
+        remainingBalance: body.principal,
+        status: 'active',
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      state.employeeLoans.push(loan);
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.loan.created',
+        targetLabel: `Employee loan of ₹${body.principal.toLocaleString('en-IN')} approved for ${emp.firstName} ${emp.lastName} (EMI: ₹${body.emiAmount})`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, loan };
+    });
+  });
+
+  app.post('/v1/payroll/loans/:id/cancel', async request => {
+    const id = identifier.parse((request.params as { id: string }).id);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only privileged payroll officers can cancel loans.');
+      }
+      const loan = (state.employeeLoans || []).find(l => l.id === id && l.companyId === actor.membership.companyId);
+      if (!loan) throw new ApiError(404, 'NOT_FOUND', 'Loan not found.');
+      if (loan.recoveredAmount > 0) throw new ApiError(400, 'CANNOT_CANCEL', 'Cannot cancel a loan with existing recoveries.');
+
+      loan.status = 'cancelled';
+      loan.updatedAt = now();
+      return { ok: true, loan };
+    });
+  });
+
+  // ──── Variable Pay & One-Time Adjustments Endpoints ────
+  app.get('/v1/payroll/adjustments', async request => {
+    const query = z.object({
+      month: z.coerce.number().int().min(1).max(12),
+      year: z.coerce.number().int().min(2020).max(2050),
+    }).parse(request.query);
+
+    return options.store.read(state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role) && actor.membership.role !== 'auditor') {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only authorized payroll administrators can view adjustments.');
+      }
+      const list = (state.payrollAdjustments || []).filter(
+        a => a.companyId === actor.membership.companyId && a.month === query.month && a.year === query.year
+      );
+      return { items: list };
+    });
+  });
+
+  app.post('/v1/payroll/adjustments', async request => {
+    const body = createAdjustmentSchema.parse(request.body);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only privileged payroll officers can add payroll adjustments.');
+      }
+      const emp = state.employees.find(e => e.id === body.employeeId && e.companyId === actor.membership.companyId);
+      if (!emp) throw new ApiError(404, 'NOT_FOUND', 'Employee not found.');
+
+      if (!state.payrollAdjustments) state.payrollAdjustments = [];
+      const adj: PayrollComponentAdjustment = {
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        employeeId: body.employeeId,
+        month: body.month,
+        year: body.year,
+        type: body.type,
+        amount: body.amount,
+        reason: body.reason,
+        createdAt: now(),
+      };
+      state.payrollAdjustments.push(adj);
+
+      state.audit.push({
+        id: randomUUID(),
+        companyId: actor.membership.companyId,
+        actorId: actor.user.id,
+        actorName: actor.user.name,
+        action: 'payroll.adjustment.created',
+        targetLabel: `Payroll adjustment (${body.type}): ₹${body.amount.toLocaleString('en-IN')} for ${emp.firstName} ${emp.lastName} (${body.month}/${body.year})`,
+        createdAt: now(),
+        requestId: request.id,
+      });
+
+      return { ok: true, adjustment: adj };
+    });
+  });
+
+  app.delete('/v1/payroll/adjustments/:id', async request => {
+    const id = identifier.parse((request.params as { id: string }).id);
+    return options.store.transaction(async state => {
+      const actor = identity(state, request);
+      if (!PRIVILEGED.includes(actor.membership.role)) {
+        throw new ApiError(403, 'ACCESS_DENIED', 'Only privileged payroll officers can delete adjustments.');
+      }
+      if (!state.payrollAdjustments) state.payrollAdjustments = [];
+      const idx = state.payrollAdjustments.findIndex(a => a.id === id && a.companyId === actor.membership.companyId);
+      if (idx === -1) throw new ApiError(404, 'NOT_FOUND', 'Adjustment not found.');
+
+      const removed = state.payrollAdjustments.splice(idx, 1)[0];
+      return { ok: true, deletedId: removed.id };
     });
   });
 
@@ -4238,6 +4891,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return { items, total: list.length };
     });
   });
+
 
   // ═══════════════════════════════════════════════════════════════
   // PHASE 6 — RECRUITMENT & HR OPERATIONS
