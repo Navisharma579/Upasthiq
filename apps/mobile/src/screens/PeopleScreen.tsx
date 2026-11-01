@@ -173,14 +173,17 @@ export function PeopleScreen({ session, onError, onBack }: PeopleScreenProps) {
     setActionBusyId(emp.id);
     setError('');
     try {
-      const res = await api<{ activationUrl?: string }>('/invitations', {
+      const res = await api<{ activationUrl?: string; emailDelivery?: { success: boolean } }>('/invitations', {
         method: 'POST',
-        body: { employeeId: emp.id, email: emp.email },
+        body: { employeeId: emp.id, role: 'employee' },
       });
+      const emailSent = res.emailDelivery?.success;
       setSuccessNotice(
-        res.activationUrl
-          ? `Invitation created! Link: ${res.activationUrl}`
-          : `Invitation email sent to ${emp.email}.`
+        emailSent
+          ? `Invitation email successfully sent to ${emp.email}!`
+          : res.activationUrl
+            ? `Invitation link generated! Email delivery not configured/failed. Link: ${res.activationUrl}`
+            : `Invitation sent to ${emp.email}.`
       );
       await loadEmployees(true);
     } catch (err) {

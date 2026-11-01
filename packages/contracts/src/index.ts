@@ -142,7 +142,7 @@ export interface PunchEvent {
   gpsTimestamp?: string;
   timezone?: string;
   workMode?: WorkMode;
-  source?: 'WEB' | 'ANDROID' | 'IOS' | 'KIOSK' | 'SYSTEM';
+  source?: 'WEB' | 'ANDROID' | 'IOS' | 'KIOSK' | 'SYSTEM' | 'BIOMETRIC';
   status?: 'CONFIRMED' | 'PENDING_SYNC' | 'REJECTED' | 'FLAGGED_REVIEW';
   policyVersion?: number;
   location?: PunchLocation;

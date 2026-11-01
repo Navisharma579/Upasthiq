@@ -247,6 +247,27 @@ const kioskPunchSchema = z.object({
   locationId: z.string().optional(),
   note: z.string().max(200).optional(),
 });
+
+const biometricPunchSchema = z.object({
+  employeeCode: z.string().trim().min(1).max(32),
+  timestamp: z.string().optional(),
+  deviceTimestamp: z.string().optional(),
+  punchType: z.enum(['auto', 'in', 'out', 'punch_in', 'punch_out']).default('auto').optional(),
+  verificationType: z.enum(['FACE', 'FINGERPRINT', 'CARD', 'PASSWORD', 'AUTO']).default('AUTO').optional(),
+  deviceId: z.string().max(100).default('BIOMETRIC_TERMINAL').optional(),
+  deviceName: z.string().max(100).optional(),
+  note: z.string().max(200).optional(),
+  selfieImage: z.string().max(2000000).optional(),
+  apiKey: z.string().optional(),
+  companyId: z.string().optional(),
+});
+
+const biometricBatchSchema = z.object({
+  deviceId: z.string().optional(),
+  apiKey: z.string().optional(),
+  companyId: z.string().optional(),
+  punches: z.array(biometricPunchSchema).min(1).max(500),
+});
 const attendancePolicySchema = z.object({
   name: label(100),
   allowedModes: z.array(z.enum(['office', 'remote', 'field'])).min(1),
@@ -2931,6 +2952,260 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const { statusCode, ...payload } = result;
     return reply.status(statusCode).send(payload);
+  });
+
+  function processBiometricPunch(state: State, body: z.infer<typeof biometricPunchSchema>, request: FastifyRequest) {
+    let companyId: string | undefined = body.companyId;
+    let actorAuditName = `Biometric Device (${body.deviceId || 'Terminal'})`;
+
+    try {
+      const actor = identity(state, request);
+      if (actor?.membership?.companyId) {
+        companyId = actor.membership.companyId;
+        actorAuditName = actor.user.name;
+      }
+    } catch {
+      // Unauthenticated machine request: resolve via companyId or fallback to default tenant
+    }
+
+    if (!companyId) {
+      const defaultCompany = state.companies.find(c => c.active) || state.companies[0];
+      if (defaultCompany) {
+        companyId = defaultCompany.id;
+      } else {
+        throw new ApiError(400, 'TENANT_REQUIRED', 'Organization context (companyId or authentication) is required for biometric integration.');
+      }
+    }
+    const company = state.companies.find(c => c.id === companyId && c.active) || state.companies.find(c => c.id === companyId);
+    if (!company) {
+      throw new ApiError(404, 'COMPANY_NOT_FOUND', 'Active organization not found for biometric integration.');
+    }
+
+    const codeClean = body.employeeCode.trim().toUpperCase();
+    const codeDigits = codeClean.replace(/\D/g, '');
+    const employee = state.employees.find(e => {
+      if (e.companyId !== companyId || e.status !== 'active') return false;
+      const empCode = e.employeeCode.trim().toUpperCase();
+      if (empCode === codeClean) return true;
+      if (empCode === `UP-${codeClean}`) return true;
+      if (`UP-${empCode}` === codeClean) return true;
+      if (codeDigits.length > 0 && empCode.replace(/\D/g, '') === codeDigits) return true;
+      return false;
+    });
+
+    if (!employee) {
+      throw new ApiError(404, 'EMPLOYEE_NOT_FOUND', `Employee code "${body.employeeCode}" not found or inactive in organization.`);
+    }
+
+    const tz = company.timezone || DEFAULT_TIMEZONE;
+    const punchTimestamp = body.timestamp || body.deviceTimestamp || now();
+    const todayStr = getTodayDateInTimezone(Date.parse(punchTimestamp), tz);
+    const live = computeLiveState(state, companyId, employee.id, clock(), todayStr);
+
+    // Anti-Bounce Duplicate Check (within 45 seconds)
+    const recentPunch = state.punches
+      .filter(p => p.companyId === companyId && p.employeeId === employee.id)
+      .slice(-1)[0];
+    if (recentPunch) {
+      const timeDiff = Math.abs(Date.parse(punchTimestamp) - Date.parse(recentPunch.timestamp));
+      if (timeDiff < 45 * 1000) {
+        return {
+          statusCode: 200,
+          ok: true,
+          duplicateIgnored: true,
+          action: recentPunch.type === 'punch_in' ? ('PUNCH_IN' as const) : ('PUNCH_OUT' as const),
+          employee: {
+            id: employee.id,
+            employeeCode: employee.employeeCode,
+            firstName: employee.firstName,
+            lastName: employee.lastName,
+            department: employee.department,
+            designation: employee.designation,
+          },
+          verificationType: body.verificationType || 'AUTO',
+          message: `Repeat scan ignored for ${employee.firstName} (Anti-bounce protection).`,
+        };
+      }
+    }
+
+    const explicitIn = body.punchType === 'in' || body.punchType === 'punch_in';
+    const explicitOut = body.punchType === 'out' || body.punchType === 'punch_out';
+    const isPunchIn = explicitIn ? true : explicitOut ? false : live.state !== 'clocked_in';
+
+    if (isPunchIn) {
+      const workSessionId = randomUUID();
+      const session: WorkSession = {
+        id: workSessionId,
+        companyId,
+        employeeId: employee.id,
+        date: todayStr,
+        shiftId: live.currentShift?.id,
+        workMode: 'office',
+        punchInEventId: '',
+        inTime: punchTimestamp,
+        totalElapsedSeconds: 0,
+        paidBreakSeconds: 0,
+        unpaidBreakSeconds: 0,
+        payableMinutes: 0,
+        status: 'active',
+        createdAt: punchTimestamp,
+        updatedAt: punchTimestamp,
+      };
+
+      const punch: PunchEvent = {
+        id: randomUUID(),
+        companyId,
+        employeeId: employee.id,
+        workSessionId,
+        shiftId: live.currentShift?.id,
+        type: 'punch_in',
+        timestamp: punchTimestamp,
+        deviceTimestamp: body.deviceTimestamp || punchTimestamp,
+        timezone: tz,
+        workMode: 'office',
+        source: 'BIOMETRIC',
+        status: 'CONFIRMED',
+        client: 'web',
+        deviceId: body.deviceId,
+        receiptToken: `BIO-IN-${randomUUID()}`,
+        selfieImage: body.selfieImage,
+      };
+
+      session.punchInEventId = punch.id;
+      state.workSessions.push(session);
+      state.punches.push(punch);
+
+      const daily = recalculateDailyAttendance(state, companyId, employee.id, clock(), todayStr);
+      state.audit.push({
+        id: randomUUID(),
+        companyId,
+        actorId: 'system',
+        actorName: actorAuditName,
+        action: 'attendance.biometric_punch_in',
+        targetLabel: `${employee.firstName} ${employee.lastName} · ${body.verificationType} In`,
+        createdAt: now(),
+        requestId: punch.receiptToken,
+      });
+
+      return {
+        statusCode: 201,
+        ok: true,
+        action: 'PUNCH_IN' as const,
+        employee: {
+          id: employee.id,
+          employeeCode: employee.employeeCode,
+          firstName: employee.firstName,
+          lastName: employee.lastName,
+          department: employee.department,
+          designation: employee.designation,
+        },
+        verificationType: body.verificationType || 'AUTO',
+        punch,
+        session,
+        daily,
+        message: `Welcome, ${employee.firstName}! Punched in successfully via ${body.verificationType}.`,
+      };
+    } else {
+      const activeSession = state.workSessions.slice().reverse().find(ws => ws.companyId === companyId && ws.employeeId === employee.id && ws.status === 'active');
+      const punch: PunchEvent = {
+        id: randomUUID(),
+        companyId,
+        employeeId: employee.id,
+        workSessionId: activeSession?.id,
+        shiftId: live.currentShift?.id,
+        type: 'punch_out',
+        timestamp: punchTimestamp,
+        deviceTimestamp: body.deviceTimestamp || punchTimestamp,
+        timezone: tz,
+        workMode: 'office',
+        source: 'BIOMETRIC',
+        status: 'CONFIRMED',
+        client: 'web',
+        deviceId: body.deviceId,
+        receiptToken: `BIO-OUT-${randomUUID()}`,
+        selfieImage: body.selfieImage,
+      };
+
+      if (activeSession) {
+        activeSession.punchOutEventId = punch.id;
+        activeSession.outTime = punchTimestamp;
+        const elapsed = Math.max(0, Math.floor((Date.parse(punchTimestamp) - Date.parse(activeSession.inTime)) / 1000));
+        activeSession.totalElapsedSeconds = elapsed;
+        const sessionBreaks = state.breakSessions.filter(bs => bs.workSessionId === activeSession.id);
+        const unpaid = sessionBreaks.filter(bs => !bs.isPaid).reduce((s, b) => s + b.durationSeconds, 0);
+        activeSession.paidBreakSeconds = sessionBreaks.filter(bs => bs.isPaid).reduce((s, b) => s + b.durationSeconds, 0);
+        activeSession.unpaidBreakSeconds = unpaid;
+        activeSession.payableMinutes = Math.floor(Math.max(0, elapsed - unpaid) / 60);
+        activeSession.status = 'completed';
+        activeSession.updatedAt = punchTimestamp;
+      }
+
+      state.punches.push(punch);
+      const daily = recalculateDailyAttendance(state, companyId, employee.id, clock(), activeSession?.date || todayStr);
+      state.audit.push({
+        id: randomUUID(),
+        companyId,
+        actorId: 'system',
+        actorName: actorAuditName,
+        action: 'attendance.biometric_punch_out',
+        targetLabel: `${employee.firstName} ${employee.lastName} · ${body.verificationType} Out`,
+        createdAt: now(),
+        requestId: punch.receiptToken,
+      });
+
+      return {
+        statusCode: 200,
+        ok: true,
+        action: 'PUNCH_OUT' as const,
+        employee: {
+          id: employee.id,
+          employeeCode: employee.employeeCode,
+          firstName: employee.firstName,
+          lastName: employee.lastName,
+          department: employee.department,
+          designation: employee.designation,
+        },
+        verificationType: body.verificationType || 'AUTO',
+        punch,
+        session: activeSession,
+        daily,
+        message: `Goodbye, ${employee.firstName}! Punched out successfully via ${body.verificationType}.`,
+      };
+    }
+  }
+
+  app.post('/v1/attendance/biometric-punch', async (request, reply) => {
+    const body = biometricPunchSchema.parse(request.body);
+    if (body.selfieImage) {
+      body.selfieImage = await uploadImageToCloudinary(body.selfieImage, 'upasthiq/biometric-captures');
+    }
+    const result = await options.store.transaction(state => {
+      return processBiometricPunch(state, body, request);
+    });
+    const { statusCode, ...payload } = result;
+    return reply.status(statusCode).send(payload);
+  });
+
+  app.post('/v1/attendance/biometric-batch', async (request, reply) => {
+    const body = biometricBatchSchema.parse(request.body);
+    const results = await options.store.transaction(async state => {
+      const punchResults = [];
+      for (const p of body.punches) {
+        try {
+          const res = processBiometricPunch(state, { ...p, companyId: p.companyId || body.companyId, deviceId: p.deviceId || body.deviceId }, request);
+          punchResults.push(res);
+        } catch (err) {
+          punchResults.push({ ok: false, employeeCode: p.employeeCode, error: err instanceof Error ? err.message : 'Punch failed' });
+        }
+      }
+      return punchResults;
+    });
+    return reply.status(200).send({
+      ok: true,
+      total: body.punches.length,
+      processed: results.length,
+      results,
+    });
   });
 
   app.get('/v1/attendance/detail/:employeeId/:date', async request => {

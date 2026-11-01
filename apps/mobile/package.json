@@ -11,8 +11,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "ios": "expo run:ios",
-    "build:apk": "cd android && .\\gradlew.bat assembleRelease",
-    "build:apk:debug": "cd android && .\\gradlew.bat assembleDebug"
+    "build:apk": "npm run bundle:android && cd android && gradlew.bat assembleRelease -x :app:createBundleReleaseJsAndAssets",
+    "build:apk:debug": "npm run bundle:android && cd android && gradlew.bat assembleDebug -x :app:createBundleDebugJsAndAssets",
+    "bundle:android": "npx expo export:embed --entry-file index.js --bundle-output android/app/src/main/assets/index.android.bundle --assets-dest android/app/src/main/res --platform android --dev false"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

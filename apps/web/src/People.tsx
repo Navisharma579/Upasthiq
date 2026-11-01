@@ -433,13 +433,23 @@ export function People({ canManage, isOwner, initialAdd, resetAdd }: { canManage
     setDrawerPreviewUrl('');
     setError('');
     try {
-      const result = await api<{invitation: Invitation; activationUrl?: string; previewUrl?: string}>('/invitations', {
+      const result = await api<{
+        invitation: Invitation;
+        activationUrl?: string;
+        previewUrl?: string;
+        emailDelivery?: { success: boolean; provider: string; messageId?: string };
+      }>('/invitations', {
         method: 'POST',
         body: { employeeId: employee.id, role: inviteRole },
       });
       const act = result.invitation?.activationUrl || result.activationUrl || '';
       const prev = result.invitation?.previewUrl || result.previewUrl || '';
-      const msg = `Invitation sent for ${employee.firstName} (${humanize(inviteRole)}).`;
+      const emailSent = result.emailDelivery?.success;
+      const msg = emailSent
+        ? `Invitation email successfully sent to ${employee.email}!`
+        : act
+          ? `Invitation created! Email could not be sent to ${employee.email} (Provider rejected/unverified). Use the activation link below.`
+          : `Invitation created for ${employee.firstName} (${humanize(inviteRole)}).`;
       setNotice(msg);
       setActivationUrl(act);
       setPreviewUrl(prev);
