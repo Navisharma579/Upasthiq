@@ -1,0 +1,21 @@
+{
+  "upasthiqApiUrl": "http://localhost:3000/v1/attendance/biometric-punch",
+  "upasthiqBatchUrl": "http://localhost:3000/v1/attendance/biometric-batch",
+  "apiKey": "upasthiq_biometric_secret_key",
+  "companyId": "",
+  "device": {
+    "id": "BIO-DEVICE-01",
+    "name": "Office Main Gate (Face + Fingerprint)",
+    "ip": "192.168.1.201",
+    "port": 4370,
+    "commKey": 0,
+    "connectionType": "tcp"
+  },
+  "bridge": {
+    "mode": "standalone",
+    "pollIntervalSeconds": 5,
+    "offlineQueueFile": "./offline_punches.json",
+    "webhookServerPort": 8089,
+    "enableWebhookListener": true
+  }
+}

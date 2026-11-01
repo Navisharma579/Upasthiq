@@ -1,0 +1,12 @@
+{
+  "name": "@upasthiq/biometric-bridge",
+  "version": "1.0.0",
+  "description": "Biometric Face & Fingerprint bridge for Upasthiq Attendance System",
+  "type": "module",
+  "scripts": {
+    "start": "node agent.js",
+    "simulate": "node simulator.js",
+    "simulate:auto": "node simulator.js --auto"
+  },
+  "keywords": ["biometric", "zkteco", "essl", "hikvision", "attendance", "upasthiq"]
+}
