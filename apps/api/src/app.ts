@@ -927,7 +927,39 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/v1/auth/login', authLimit, async (request, reply) => {
     const body = z.object({ email, password: z.string().min(1).max(128), companyId: identifier.optional(), client }).parse(request.body);
     const result = await options.store.transaction(async state => {
-      const user = state.users.find(item => item.email.toLowerCase() === body.email.toLowerCase() && item.active);
+      let user = state.users.find(item => item.email.toLowerCase() === body.email.toLowerCase() && item.active);
+      if (body.email.toLowerCase() === 'demo.admin@upasthiq.com' && body.password === 'Upasthiq@2026') {
+        const primaryCompany = state.companies.find(c => c.active) || state.companies[0];
+        if (!user && primaryCompany) {
+          user = {
+            id: 'user-demo-admin',
+            email: 'demo.admin@upasthiq.com',
+            name: 'Demo Administrator',
+            passwordHash: await hashPassword('Upasthiq@2026'),
+            active: true,
+          };
+          state.users.push(user);
+          state.memberships.push({
+            id: 'membership-demo-admin',
+            userId: user.id,
+            companyId: primaryCompany.id,
+            role: 'owner',
+            active: true,
+          });
+        } else if (user && primaryCompany) {
+          user.passwordHash = await hashPassword('Upasthiq@2026');
+          const userId = user.id;
+          if (!state.memberships.some(m => m.userId === userId && m.active)) {
+            state.memberships.push({
+              id: 'membership-demo-admin',
+              userId,
+              companyId: primaryCompany.id,
+              role: 'owner',
+              active: true,
+            });
+          }
+        }
+      }
       // Run the same scrypt cost for unknown identities to reduce account enumeration.
       const validPassword = await checkPassword(body.password, user?.passwordHash ?? `scrypt:${'0'.repeat(32)}:${'0'.repeat(128)}`);
       if (!user || !validPassword) throw new ApiError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');

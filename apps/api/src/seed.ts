@@ -33,14 +33,17 @@ export async function createSeedState(): Promise<State> {
     }
   }
   const superAdminHash = await hashPassword('Admin@123');
+  const demoAdminHash = await hashPassword('Upasthiq@2026');
   state.users.push(
     { id: 'user-super-admin', name: 'Super Admin', email: 'Admin12@gmail.com', passwordHash: superAdminHash, active: true },
+    { id: 'user-demo-admin', name: 'Demo Administrator', email: 'demo.admin@upasthiq.com', passwordHash: demoAdminHash, active: true },
     { id: 'user-owner', name: 'Alex Morgan', email: 'owner@demo.upasthiq.test', passwordHash, active: true },
     { id: 'user-auditor', name: 'Demo Auditor', email: 'auditor@demo.upasthiq.test', passwordHash, active: true },
     { id: 'user-other', name: 'Other Tenant Owner', email: 'owner@other.upasthiq.test', passwordHash, active: true },
   );
   state.memberships.push(
     { id: 'membership-super-admin', userId: 'user-super-admin', companyId: DEMO_COMPANY_ID, role: 'owner', active: true },
+    { id: 'membership-demo-admin', userId: 'user-demo-admin', companyId: DEMO_COMPANY_ID, role: 'owner', active: true },
     { id: 'membership-owner', userId: 'user-owner', companyId: DEMO_COMPANY_ID, role: 'owner', active: true },
     { id: 'membership-auditor', userId: 'user-auditor', companyId: DEMO_COMPANY_ID, role: 'auditor', active: true },
     { id: 'membership-other', userId: 'user-other', companyId: SECOND_COMPANY_ID, role: 'owner', active: true },
