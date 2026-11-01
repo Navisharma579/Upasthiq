@@ -109,6 +109,7 @@ interface AttendanceDetailResponse {
     status: string;
     location?: PunchLocation;
     mapUrl?: string;
+    selfieImage?: string;
   };
   punchOut?: {
     id: string;
@@ -120,6 +121,7 @@ interface AttendanceDetailResponse {
     status: string;
     location?: PunchLocation;
     mapUrl?: string;
+    selfieImage?: string;
   };
   workSessions: WorkSession[];
   breakSessions: BreakSession[];
@@ -2445,6 +2447,18 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                         {inspectData.punchIn.workMode} ({inspectData.punchIn.source})
                       </div>
                     </div>
+                    {inspectData.punchIn.selfieImage && (
+                      <div style={{ gridColumn: 'span 2', marginTop: '10px' }}>
+                        <span className="quiet-note">Face Verification Photo</span>
+                        <div style={{ marginTop: '6px' }}>
+                          <img
+                            src={inspectData.punchIn.selfieImage}
+                            alt="Face Verification Photo"
+                            style={{ width: '110px', height: '110px', objectFit: 'cover', borderRadius: '10px', border: '2px solid var(--border)' }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {inspectData.punchIn.location && (
                       <>
                         <div>
@@ -2528,6 +2542,18 @@ export function Attendance({ isManager, session }: { isManager: boolean; session
                         {inspectData.punchOut.workMode} ({inspectData.punchOut.source})
                       </div>
                     </div>
+                    {inspectData.punchOut.selfieImage && (
+                      <div style={{ gridColumn: 'span 2', marginTop: '10px' }}>
+                        <span className="quiet-note">Face Verification Photo</span>
+                        <div style={{ marginTop: '6px' }}>
+                          <img
+                            src={inspectData.punchOut.selfieImage}
+                            alt="Face Verification Photo"
+                            style={{ width: '110px', height: '110px', objectFit: 'cover', borderRadius: '10px', border: '2px solid var(--border)' }}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {inspectData.punchOut.location && (
                       <>
                         <div>
