@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, lazy, Suspense } from 'react';
 import type { FormEvent } from 'react';
 import {
   Bell,
@@ -26,26 +26,25 @@ import {
 } from 'lucide-react';
 import type { AuditEvent, Company, Employee, Session } from '@upasthiq/contracts';
 import { api, messageOf, setCsrfToken } from './api';
-import { Attendance } from './Attendance';
 import { Auth, Mfa } from './Auth';
 import { Dashboard } from './Dashboard';
 import { EmployeeDashboard } from './EmployeeDashboard';
-import {
-  AnnouncementsView,
-  HelpdeskView,
-  HolidaysView,
-  MyDocumentsView,
-  MyRequestsView,
-  MyShiftsView,
-} from './EmployeeSelfService';
-import { Leaves } from './Leaves';
-import { Payroll } from './Payroll';
-import { People } from './People';
-import { Admins } from './Admins';
-import { ApprovalsHub } from './ApprovalsHub';
-import { Assets } from './Assets';
-import { Recruitment } from './Recruitment';
-import { Kiosk } from './Kiosk';
+
+const Attendance = lazy(() => import('./Attendance').then(m => ({ default: m.Attendance })));
+const Leaves = lazy(() => import('./Leaves').then(m => ({ default: m.Leaves })));
+const Payroll = lazy(() => import('./Payroll').then(m => ({ default: m.Payroll })));
+const People = lazy(() => import('./People').then(m => ({ default: m.People })));
+const Admins = lazy(() => import('./Admins').then(m => ({ default: m.Admins })));
+const ApprovalsHub = lazy(() => import('./ApprovalsHub').then(m => ({ default: m.ApprovalsHub })));
+const Assets = lazy(() => import('./Assets').then(m => ({ default: m.Assets })));
+const Recruitment = lazy(() => import('./Recruitment').then(m => ({ default: m.Recruitment })));
+const Kiosk = lazy(() => import('./Kiosk').then(m => ({ default: m.Kiosk })));
+const AnnouncementsView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.AnnouncementsView })));
+const HelpdeskView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.HelpdeskView })));
+const HolidaysView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.HolidaysView })));
+const MyDocumentsView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.MyDocumentsView })));
+const MyRequestsView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.MyRequestsView })));
+const MyShiftsView = lazy(() => import('./EmployeeSelfService').then(m => ({ default: m.MyShiftsView })));
 import {
   Avatar,
   Brand,
@@ -125,20 +124,26 @@ export default function App() {
     }
   }, [effectiveRole, activeTab]);
 
-  // Load pending approvals count for privileged users
+  // Load pending approvals count for privileged users (lightweight count endpoint)
   useEffect(() => {
     if (!session || !isPrivileged) return;
-    Promise.all([
-      api<{ items: { status: string }[] }>('/leaves/requests').catch(() => ({ items: [] })),
-      api<{ items: { status: string }[] }>('/attendance/regularize').catch(() => ({ items: [] })),
-    ])
-      .then(([leaves, reg]) => {
-        const pL = (leaves.items || []).filter(i => i.status === 'pending').length;
-        const pR = (reg.items || []).filter(i => i.status === 'pending').length;
-        setPendingApprovalsCount(pL + pR);
+    api<{ total: number }>('/approvals/pending-count')
+      .then(res => {
+        setPendingApprovalsCount(res.total);
       })
-      .catch(() => {});
-  }, [session, isPrivileged, activeTab]);
+      .catch(() => {
+        Promise.all([
+          api<{ items: { status: string }[] }>('/leaves/requests').catch(() => ({ items: [] })),
+          api<{ items: { status: string }[] }>('/attendance/regularize').catch(() => ({ items: [] })),
+        ])
+          .then(([leaves, reg]) => {
+            const pL = (leaves.items || []).filter(i => i.status === 'pending').length;
+            const pR = (reg.items || []).filter(i => i.status === 'pending').length;
+            setPendingApprovalsCount(pL + pR);
+          })
+          .catch(() => {});
+      });
+  }, [session, isPrivileged, activeTab === 'approvals']);
 
   function handleSession(newSession: Session) {
     setCsrfToken(newSession.csrfToken);
@@ -723,6 +728,7 @@ export default function App() {
               </button>
             </div>
           )}
+          <Suspense fallback={<Loading label="Loading module..." />}>
           {activeTab === 'overview' && (
             effectiveRole === 'employee' ? (
               <EmployeeDashboard
@@ -822,6 +828,7 @@ export default function App() {
         )}
 
         {activeTab === 'admins' && isOwner && <Admins/>}
+          </Suspense>
 
         {activeTab === 'profile' && (
           <div className="profile-page">

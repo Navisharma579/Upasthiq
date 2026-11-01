@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator, Animated, AppState, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable,
@@ -129,35 +129,77 @@ function AnimatedSplash({ insetsTop }: { insetsTop: number }) {
   );
 }
 
-export default function App() {
-  return <SafeAreaProvider><WorkspaceApp /></SafeAreaProvider>;
-}
-
-function WorkspaceApp() {
-  const insets = useSafeAreaInsets();
-  const initialSession = getCached<Session>('/auth/me');
-  const cachedWorkspace = getCached<{ employee: Employee | null; live: AttendanceLiveState | null; policy: AttendancePolicy }>('/me/workspace');
-
-  const [session, setSession] = useState<Session | null>(() => initialSession ?? null);
-  const [restoring, setRestoring] = useState(!initialSession);
-  const [startupError, setStartupError] = useState('');
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [tab, setTab] = useState<Tab>('home');
-  const contentScroll = useRef<ScrollView>(null);
-  useEffect(() => { contentScroll.current?.scrollTo({ y: 0, animated: false }); }, [tab]);
-
-  const [profile, setProfile] = useState<Employee | null>(() => cachedWorkspace?.employee ?? null);
-  const [live, setLive] = useState<AttendanceLiveState | null>(() => cachedWorkspace?.live ?? null);
-  const [timerSeconds, setTimerSeconds] = useState(0);
-  const [breakTimerSeconds, setBreakTimerSeconds] = useState(0);
+const MobileShiftCard = memo(function MobileShiftCard({ live }: { live: AttendanceLiveState | null }) {
+  const [workedSeconds, setWorkedSeconds] = useState(live?.totalWorkedSeconds || 0);
 
   useEffect(() => {
     if (!live) {
-      setTimerSeconds(0);
-      setBreakTimerSeconds(0);
+      setWorkedSeconds(0);
+      return;
+    }
+    const baseWork = live.totalWorkedSeconds || 0;
+    const startMs = Date.now();
+    setWorkedSeconds(baseWork);
+
+    if (live.state !== 'clocked_in') return;
+
+    const interval = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startMs) / 1000);
+      setWorkedSeconds(baseWork + elapsed);
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [live]);
+
+  const currentShift = live?.currentShift;
+  const targetMinutes = currentShift?.fullDayMinutes ?? 480;
+  const targetSeconds = targetMinutes * 60;
+  const progressPercent = Math.min(100, Math.round((workedSeconds / targetSeconds) * 100));
+  const remainingSeconds = Math.max(0, targetSeconds - workedSeconds);
+  const isTargetAchieved = workedSeconds >= targetSeconds;
+
+  return (
+    <View style={styles.shiftCard}>
+      <View style={styles.shiftHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.shiftEyebrow}>TODAY'S SHIFT</Text>
+          <Text style={styles.shiftName}>{currentShift?.name ?? 'General Shift'}</Text>
+          <Text style={styles.shiftTiming}>
+            {currentShift ? `${currentShift.startTime} – ${currentShift.endTime}` : '09:00 – 18:00'}
+            {' • Goal: '}{durationLabel(targetSeconds)}
+          </Text>
+        </View>
+        <View style={[styles.progressBadge, isTargetAchieved && styles.progressBadgeSuccess]}>
+          <Text style={[styles.progressBadgeText, isTargetAchieved && styles.progressBadgeSuccessText]}>
+            {progressPercent}%
+          </Text>
+        </View>
+      </View>
+      <View style={styles.progressBarTrack}>
+        <View style={[styles.progressBarFill, { width: `${progressPercent}%` }]} />
+      </View>
+      <View style={styles.progressMetaRow}>
+        <Text style={styles.progressMetaWorked}>{durationLabel(workedSeconds)} worked</Text>
+        <Text style={[styles.progressMetaRemaining, isTargetAchieved && styles.progressMetaAchieved]}>
+          {isTargetAchieved ? '✓ Shift Completed' : `${durationLabel(remainingSeconds)} remaining`}
+        </Text>
+      </View>
+    </View>
+  );
+});
+
+const MobilePunchClock = memo(function MobilePunchClock({
+  live,
+  timezone,
+}: {
+  live: AttendanceLiveState | null;
+  timezone: string;
+}) {
+  const [timerSeconds, setTimerSeconds] = useState(live?.totalWorkedSeconds || 0);
+  const [breakTimerSeconds, setBreakTimerSeconds] = useState(live?.totalBreakSeconds || 0);
+
+  useEffect(() => {
+    if (!live) {
       return;
     }
     const baseWork = live.totalWorkedSeconds || 0;
@@ -181,6 +223,66 @@ function WorkspaceApp() {
 
     return () => clearInterval(interval);
   }, [live]);
+
+  return (
+    <>
+      <View style={styles.sectionHeading}>
+        <Text style={styles.sectionTitle}>Attendance</Text>
+        <View style={[styles.statusBadge, live?.state === 'clocked_in' ? styles.statusBadgeActive : live?.state === 'on_break' ? styles.statusBadgeBreak : styles.statusBadgeIdle]}>
+          <View style={[styles.statusDot, live?.state === 'clocked_in' ? styles.statusDotActive : live?.state === 'on_break' ? styles.statusDotBreak : styles.statusDotIdle]} />
+          <Text style={[styles.statusBadgeText, live?.state === 'clocked_in' ? styles.statusBadgeTextActive : live?.state === 'on_break' ? styles.statusBadgeTextBreak : styles.statusBadgeTextIdle]}>
+            {live?.state === 'clocked_in' ? 'WORKING' : live?.state === 'on_break' ? 'ON BREAK' : live?.state === 'clocked_out' ? 'CLOCKED OUT' : 'NOT STARTED'}
+          </Text>
+        </View>
+      </View>
+
+      {/* Real-time Ticking Timer Container (Isolated) */}
+      <View style={[styles.timerContainer, live?.state === 'clocked_in' ? styles.timerContainerActive : live?.state === 'on_break' ? styles.timerContainerBreak : styles.timerContainerIdle]}>
+        <Text style={styles.timerLabel}>
+          {live?.state === 'clocked_in' ? 'SHIFT DURATION' : live?.state === 'on_break' ? 'BREAK DURATION' : 'TOTAL TODAY'}
+        </Text>
+        <Text style={styles.timerValue}>
+          {live?.state === 'on_break' ? formatTimer(breakTimerSeconds) : formatTimer(timerSeconds)}
+        </Text>
+        {live?.sessionStart ? (
+          <View style={styles.timerMetaRow}>
+            <Ionicons name="time-outline" size={13} color="#64748B" />
+            <Text style={styles.timerMetaText}>
+              Punched in at {timeLabel(live.sessionStart, timezone)}
+              {live?.totalBreakSeconds ? ` • Break: ${durationLabel(live.totalBreakSeconds)}` : ''}
+            </Text>
+          </View>
+        ) : (
+          <Text style={styles.timerMetaText}>Select work mode and punch in to begin.</Text>
+        )}
+      </View>
+    </>
+  );
+});
+
+export default function App() {
+  return <SafeAreaProvider><WorkspaceApp /></SafeAreaProvider>;
+}
+
+function WorkspaceApp() {
+  const insets = useSafeAreaInsets();
+  const initialSession = getCached<Session>('/auth/me');
+  const cachedWorkspace = getCached<{ employee: Employee | null; live: AttendanceLiveState | null; policy: AttendancePolicy }>('/me/workspace');
+
+  const [session, setSession] = useState<Session | null>(() => initialSession ?? null);
+  const [restoring, setRestoring] = useState(!initialSession);
+  const [startupError, setStartupError] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState<Tab>('home');
+  const contentScroll = useRef<ScrollView>(null);
+  useEffect(() => { contentScroll.current?.scrollTo({ y: 0, animated: false }); }, [tab]);
+
+  const [profile, setProfile] = useState<Employee | null>(() => cachedWorkspace?.employee ?? null);
+  const [live, setLive] = useState<AttendanceLiveState | null>(() => cachedWorkspace?.live ?? null);
+
 
   const [policy, setPolicy] = useState<AttendancePolicy | null>(() => cachedWorkspace?.policy ?? null);
   const [revision, setRevision] = useState(0);
@@ -210,8 +312,6 @@ function WorkspaceApp() {
     setSession(null);
     setProfile(null);
     setLive(null);
-    setTimerSeconds(0);
-    setBreakTimerSeconds(0);
     setPolicy(null);
     setActivity([]);
     setPendingPunch(null);
@@ -270,8 +370,6 @@ function WorkspaceApp() {
     generation.current += 1;
     setProfile(null);
     setLive(null);
-    setTimerSeconds(0);
-    setBreakTimerSeconds(0);
     setActivity([]);
     setWorkspaceLoaded(false);
     setPendingPunch(null);
@@ -598,77 +696,14 @@ function WorkspaceApp() {
               ) : !profile ? (
                 <Button onPress={() => setTab('workspace')}>Open Workspace Management</Button>
               ) : <>
-                {(() => {
-                  const currentShift = live?.currentShift;
-                  const targetMinutes = currentShift?.fullDayMinutes ?? 480;
-                  const targetSeconds = targetMinutes * 60;
-                  const workedSeconds = timerSeconds || 0;
-                  const progressPercent = Math.min(100, Math.round((workedSeconds / targetSeconds) * 100));
-                  const remainingSeconds = Math.max(0, targetSeconds - workedSeconds);
-                  const isTargetAchieved = workedSeconds >= targetSeconds;
+                <>
+                  {/* Shift Schedule Card (Isolated re-render) */}
+                  <MobileShiftCard live={live} />
 
-                  return (
-                    <>
-                      {/* Shift Schedule Card */}
-                      <View style={styles.shiftCard}>
-                        <View style={styles.shiftHeader}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.shiftEyebrow}>TODAY'S SHIFT</Text>
-                            <Text style={styles.shiftName}>{currentShift?.name ?? 'General Shift'}</Text>
-                            <Text style={styles.shiftTiming}>
-                              {currentShift ? `${currentShift.startTime} – ${currentShift.endTime}` : '09:00 – 18:00'}
-                              {' • Goal: '}{durationLabel(targetSeconds)}
-                            </Text>
-                          </View>
-                          <View style={[styles.progressBadge, isTargetAchieved && styles.progressBadgeSuccess]}>
-                            <Text style={[styles.progressBadgeText, isTargetAchieved && styles.progressBadgeSuccessText]}>
-                              {progressPercent}%
-                            </Text>
-                          </View>
-                        </View>
-                        <View style={styles.progressBarTrack}>
-                          <View style={[styles.progressBarFill, { width: `${progressPercent}%` }]} />
-                        </View>
-                        <View style={styles.progressMetaRow}>
-                          <Text style={styles.progressMetaWorked}>{durationLabel(workedSeconds)} worked</Text>
-                          <Text style={[styles.progressMetaRemaining, isTargetAchieved && styles.progressMetaAchieved]}>
-                            {isTargetAchieved ? '✓ Shift Completed' : `${durationLabel(remainingSeconds)} remaining`}
-                          </Text>
-                        </View>
-                      </View>
-
-                      {/* Main Attendance Punch Widget */}
-                      <View style={styles.card}>
-                        <View style={styles.sectionHeading}>
-                          <Text style={styles.sectionTitle}>Attendance</Text>
-                          <View style={[styles.statusBadge, live?.state === 'clocked_in' ? styles.statusBadgeActive : live?.state === 'on_break' ? styles.statusBadgeBreak : styles.statusBadgeIdle]}>
-                            <View style={[styles.statusDot, live?.state === 'clocked_in' ? styles.statusDotActive : live?.state === 'on_break' ? styles.statusDotBreak : styles.statusDotIdle]} />
-                            <Text style={[styles.statusBadgeText, live?.state === 'clocked_in' ? styles.statusBadgeTextActive : live?.state === 'on_break' ? styles.statusBadgeTextBreak : styles.statusBadgeTextIdle]}>
-                              {live?.state === 'clocked_in' ? 'WORKING' : live?.state === 'on_break' ? 'ON BREAK' : live?.state === 'clocked_out' ? 'CLOCKED OUT' : 'NOT STARTED'}
-                            </Text>
-                          </View>
-                        </View>
-
-                        {/* Real-time Ticking Timer Container */}
-                        <View style={[styles.timerContainer, live?.state === 'clocked_in' ? styles.timerContainerActive : live?.state === 'on_break' ? styles.timerContainerBreak : styles.timerContainerIdle]}>
-                          <Text style={styles.timerLabel}>
-                            {live?.state === 'clocked_in' ? 'SHIFT DURATION' : live?.state === 'on_break' ? 'BREAK DURATION' : 'TOTAL TODAY'}
-                          </Text>
-                          <Text style={styles.timerValue}>
-                            {live?.state === 'on_break' ? formatTimer(breakTimerSeconds) : formatTimer(timerSeconds)}
-                          </Text>
-                          {live?.sessionStart ? (
-                            <View style={styles.timerMetaRow}>
-                              <Ionicons name="time-outline" size={13} color="#64748B" />
-                              <Text style={styles.timerMetaText}>
-                                Punched in at {timeLabel(live.sessionStart, session.company.timezone)}
-                                {live?.totalBreakSeconds ? ` • Break: ${durationLabel(live.totalBreakSeconds)}` : ''}
-                              </Text>
-                            </View>
-                          ) : (
-                            <Text style={styles.timerMetaText}>Select work mode and punch in to begin.</Text>
-                          )}
-                        </View>
+                  {/* Main Attendance Punch Widget */}
+                  <View style={styles.card}>
+                    {/* Punch Timer & Status Badge (Isolated re-render) */}
+                    <MobilePunchClock live={live} timezone={session!.company.timezone} />
 
                         {!live?.activeWorkSession && (
                           <View style={{ gap: 8, marginTop: 4 }}>
@@ -826,8 +861,6 @@ function WorkspaceApp() {
                         )}
                       </View>
                     </>
-                  );
-                })()}
               </>}
             </>}
             {tab === 'attendance' && <AttendanceHistory session={session} revision={revision} onError={handleError} />}
