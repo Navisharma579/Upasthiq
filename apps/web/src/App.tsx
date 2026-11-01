@@ -1149,6 +1149,41 @@ export default function App() {
                   </div>
                 </form>
 
+                <div style={{ margin: '24px 0', padding: '16px', background: '#f8fafc', border: '1px solid var(--border)', borderRadius: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <ShieldCheck size={18} style={{ color: '#16a34a' }} />
+                      <h3 style={{ margin: 0, fontSize: '15px' }}>Enterprise Subscription & Platform Safety</h3>
+                    </div>
+                    <span className="badge badge-active" style={{ textTransform: 'uppercase', fontSize: '11px', letterSpacing: '0.05em' }}>
+                      Active · Enterprise
+                    </span>
+                  </div>
+                  <p className="quiet-note" style={{ margin: '0 0 12px', fontSize: '13px' }}>
+                    Multi-tenant data isolation active. High-availability automated failover with 15-minute RPO and 1-hour RTO compliance targets.
+                  </p>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+                    <div style={{ background: '#ffffff', padding: '10px 14px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Employee Capacity</div>
+                      <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--navy, #102b55)', marginTop: '2px' }}>
+                        1,000 Seats Included
+                      </div>
+                    </div>
+                    <div style={{ background: '#ffffff', padding: '10px 14px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Statutory Engine</div>
+                      <div style={{ fontSize: '16px', fontWeight: 700, color: '#16a34a', marginTop: '2px' }}>
+                        Labour Codes (2025/26)
+                      </div>
+                    </div>
+                    <div style={{ background: '#ffffff', padding: '10px 14px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600, textTransform: 'uppercase' }}>Disaster Recovery</div>
+                      <div style={{ fontSize: '16px', fontWeight: 700, color: '#2563eb', marginTop: '2px' }}>
+                        Dual Memory & Mongo
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="security-danger-zone">
                   <h3>Global Sessions</h3>
                   <p className="quiet-note">
