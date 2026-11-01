@@ -397,6 +397,7 @@ export function Kiosk({ session }: KioskProps) {
             {employeeCode && (
               <button
                 type="button"
+                aria-label="Clear employee code"
                 onClick={() => setEmployeeCode('')}
                 style={{
                   position: 'absolute',
@@ -439,6 +440,7 @@ export function Kiosk({ session }: KioskProps) {
                 key={btn}
                 type="button"
                 className="button button-secondary"
+                aria-label={btn === 'BACK' ? 'Backspace' : btn === 'CLEAR' ? 'Clear' : `Key ${btn}`}
                 onClick={() => handleKeypadPress(btn)}
                 style={{
                   height: '52px',

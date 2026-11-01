@@ -342,7 +342,7 @@ export function TaxDeclaration({ session, annualSalary = 750000 }: TaxDeclaratio
               <span style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-muted)' }}>₹</span>
               <input
                 type="number"
-                step="5000"
+                step="any"
                 min="100000"
                 value={grossAnnualSalary}
                 onChange={e => setGrossAnnualSalary(Number(e.target.value) || 0)}

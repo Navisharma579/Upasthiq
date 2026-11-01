@@ -164,7 +164,11 @@ export function Assets({ session, canManage = false }: AssetsProps) {
         (a.employee ? `${a.employee.firstName} ${a.employee.lastName}`.toLowerCase().includes(search.toLowerCase()) : false);
 
       const matchesCategory = categoryFilter === 'all' || a.category === categoryFilter;
-      const matchesStatus = statusFilter === 'all' || a.status === statusFilter;
+      const isAvailable = a.status === 'available' || (a.status as string) === 'in_stock';
+      const matchesStatus =
+        statusFilter === 'all' ||
+        a.status === statusFilter ||
+        (statusFilter === 'available' && isAvailable);
 
       return matchesSearch && matchesCategory && matchesStatus;
     });
@@ -174,7 +178,7 @@ export function Assets({ session, canManage = false }: AssetsProps) {
   const stats = useMemo(() => {
     const total = assets.length;
     const assigned = assets.filter((a) => a.status === 'assigned').length;
-    const available = assets.filter((a) => a.status === 'available').length;
+    const available = assets.filter((a) => a.status === 'available' || (a.status as string) === 'in_stock').length;
     const repair = assets.filter((a) => a.status === 'under_repair').length;
     return { total, assigned, available, repair };
   }, [assets]);
@@ -337,13 +341,13 @@ export function Assets({ session, canManage = false }: AssetsProps) {
                   </td>
 
                   <td style={{ padding: '14px 18px' }}>
-                    <Badge status={asset.status === 'available' ? 'active' : asset.status === 'assigned' ? 'approved' : asset.status} />
+                    <Badge status={(asset.status === 'available' || (asset.status as string) === 'in_stock') ? 'active' : asset.status === 'assigned' ? 'approved' : asset.status} />
                   </td>
 
                   {canManage && (
                     <td style={{ padding: '14px 18px', textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '8px' }}>
-                        {asset.status === 'available' && (
+                        {(asset.status === 'available' || (asset.status as string) === 'in_stock') && (
                           <button
                             type="button"
                             className="button button-secondary button-small"

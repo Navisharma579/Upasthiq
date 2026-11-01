@@ -21,6 +21,7 @@ import { Store, StoreConflictError, type InvitationRecord, type Membership, type
 import { sendAutomationEmail, isEmailDeliveryConfigured } from './services/email.js';
 import { sendExpoPushNotification } from './services/push.js';
 import { runSchedulerTasks } from './services/scheduler.js';
+import { uploadImageToCloudinary } from './services/cloudinary.js';
 
 const COOKIE_NAME = 'upasthiq_session';
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
@@ -677,18 +678,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   function getCompanyLeaveTypes(state: State, companyId: string): LeaveType[] {
-    let activeTypes = state.leaveTypes.filter(lt => lt.companyId === companyId && lt.active);
-    if (activeTypes.length === 0) {
-      const defaults: LeaveType[] = [
-        { id: 'lt-cl', companyId, name: 'Casual Leave', code: 'CL', annualQuota: 12, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
-        { id: 'lt-el', companyId, name: 'Earned Leave (Privilege)', code: 'EL', annualQuota: 15, carryForwardLimit: 30, sandwichRule: true, encashable: true, active: true },
-        { id: 'lt-sl', companyId, name: 'Sick Leave', code: 'SL', annualQuota: 10, carryForwardLimit: 10, sandwichRule: false, encashable: false, active: true },
-        { id: 'lt-comp', companyId, name: 'Compensatory Off', code: 'COMP', annualQuota: 5, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
-      ];
-      state.leaveTypes.push(...defaults);
-      activeTypes = defaults;
-    }
-    return activeTypes;
+    const activeTypes = state.leaveTypes.filter(lt => lt.companyId === companyId && lt.active);
+    if (activeTypes.length > 0) return activeTypes;
+    return [
+      { id: 'lt-cl', companyId, name: 'Casual Leave', code: 'CL', annualQuota: 12, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
+      { id: 'lt-el', companyId, name: 'Earned Leave (Privilege)', code: 'EL', annualQuota: 15, carryForwardLimit: 30, sandwichRule: true, encashable: true, active: true },
+      { id: 'lt-sl', companyId, name: 'Sick Leave', code: 'SL', annualQuota: 10, carryForwardLimit: 10, sandwichRule: false, encashable: false, active: true },
+      { id: 'lt-comp', companyId, name: 'Compensatory Off', code: 'COMP', annualQuota: 5, carryForwardLimit: 0, sandwichRule: false, encashable: false, active: true },
+    ];
   }
 
   function ensureEmployeeLeaveAllocation(state: State, companyId: string, employeeId: string) {
@@ -712,12 +709,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   function computeLeaveBalances(state: State, companyId: string, employeeId: string): LeaveBalanceSummary[] {
     const activeTypes = getCompanyLeaveTypes(state, companyId);
-    ensureEmployeeLeaveAllocation(state, companyId, employeeId);
     const entries = state.leaveLedger.filter(l => l.companyId === companyId && l.employeeId === employeeId);
 
     return activeTypes.map(lt => {
       const typeEntries = entries.filter(e => e.leaveTypeId === lt.id);
-      const credits = typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION', 'ADJUSTMENT'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
+      const credits = typeEntries.length === 0
+        ? lt.annualQuota
+        : typeEntries.filter(e => ['OPENING_BALANCE', 'ACCRUAL', 'CARRY_FORWARD', 'CANCELLATION', 'ADJUSTMENT'].includes(e.entryType)).reduce((s, e) => s + e.days, 0);
       const consumed = typeEntries.filter(e => e.entryType === 'CONSUMPTION').reduce((s, e) => s + e.days, 0);
       const reserved = typeEntries.filter(e => e.entryType === 'RESERVATION').reduce((s, e) => s + e.days, 0);
       const available = Math.max(0, credits - consumed - reserved);
@@ -1117,7 +1115,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         state.memberships.push(membership);
       }
 
-      audit(state, request, actor, 'employee.created', `${employee.firstName} ${employee.lastName} � ${employee.employeeCode} (${targetRole})`);
+      audit(state, request, actor, 'employee.created', `${employee.firstName} ${employee.lastName} · ${employee.employeeCode} (${targetRole})`);
       
       const companyName = state.companies.find(c => c.id === employee.companyId)?.name || 'Our Organization';
 
@@ -2170,7 +2168,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.status(201).send({
       invitation: {
         ...invitationDto(txResult.invitation),
-        activationUrl: (options.demoMode || !isEmailDeliveryConfigured()) ? txResult.activationUrl : undefined,
+        activationUrl: (!emailResult.success || options.demoMode || !isEmailDeliveryConfigured()) ? txResult.activationUrl : undefined,
         previewUrl: emailResult.previewUrl,
       },
       activationUrl: txResult.activationUrl,
@@ -2712,6 +2710,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/attendance/punch-in', async (request, reply) => {
     const body = punchInSchema.parse(request.body);
+    if (body.selfieImage) {
+      body.selfieImage = await uploadImageToCloudinary(body.selfieImage, 'upasthiq/selfies');
+    }
     const result = await options.store.transaction(state => {
       const actor = identity(state, request);
       return executePunchIn(state, actor, body, request);
@@ -2721,6 +2722,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/attendance/punch-out', async (request, reply) => {
     const body = punchOutSchema.parse(request.body);
+    if (body.selfieImage) {
+      body.selfieImage = await uploadImageToCloudinary(body.selfieImage, 'upasthiq/selfies');
+    }
     const result = await options.store.transaction(state => {
       const actor = identity(state, request);
       return executePunchOut(state, actor, body, request);
@@ -2748,6 +2752,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/attendance/punch', async (request, reply) => {
     const body = punchSchema.parse(request.body);
+    if (body.selfieImage) {
+      body.selfieImage = await uploadImageToCloudinary(body.selfieImage, 'upasthiq/selfies');
+    }
     const result = await options.store.transaction(state => {
       const actor = identity(state, request);
       if (body.type === 'punch_in') {
@@ -2765,6 +2772,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post('/v1/attendance/kiosk-punch', async (request, reply) => {
     const body = kioskPunchSchema.parse(request.body);
+    if (body.selfieImage) {
+      body.selfieImage = await uploadImageToCloudinary(body.selfieImage, 'upasthiq/kiosk-selfies');
+    }
     const result = await options.store.transaction(state => {
       const actor = identity(state, request);
       const companyId = actor.membership.companyId;
@@ -2960,7 +2970,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         if (!p) return undefined;
         const lat = p.location?.latitude;
         const lon = p.location?.longitude;
-        const mapUrl = lat !== undefined && lon !== undefined ? `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}` : undefined;
+        const mapUrl = lat !== undefined && lon !== undefined ? `https://www.google.com/maps?q=${lat},${lon}` : undefined;
         return {
           id: p.id,
           timestamp: p.timestamp,
@@ -3363,6 +3373,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // --- ATTENDANCE REGULARIZATION ---
   app.post('/v1/attendance/regularize', async (request, reply) => {
     const body = regularizeSchema.parse(request.body);
+    if (body.attachmentUrl && body.attachmentUrl.startsWith('data:image')) {
+      body.attachmentUrl = await uploadImageToCloudinary(body.attachmentUrl, 'upasthiq/regularizations');
+    }
     return options.store.transaction(async state => {
       const actor = identity(state, request);
       const employeeId = actor.membership.employeeId;
@@ -5215,7 +5228,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             sanitizeCsvCell(r.narration),
           ].join(','));
         }
-        audit(state, request, actor, 'payroll.bank_export', `Exported bank salary payout CSV � Period ${period.year}-${String(period.month).padStart(2, '0')}`);
+        audit(state, request, actor, 'payroll.bank_export', `Exported bank salary payout CSV · Period ${period.year}-${String(period.month).padStart(2, '0')}`);
         const csvContent = csvLines.join('\r\n');
         reply.header('Content-Type', 'text/csv; charset=utf-8');
         reply.header('Content-Disposition', `attachment; filename="Salary_Payout_${period.year}_${String(period.month).padStart(2, '0')}.csv"`);

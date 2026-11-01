@@ -34,7 +34,10 @@ import { formatDate, humanize } from './format';
 
 // ─── 1. My Shifts View ────────────────────────────────────────────────────────
 
-export function MyShiftsView({ session: _session }: { session?: Session }) {
+export function MyShiftsView({ session }: { session?: Session }) {
+  const isPrivileged = Boolean(session?.user.role && ['owner', 'hr', 'manager', 'payroll_admin'].includes(session.user.role));
+  const [activeShiftTab, setActiveShiftTab] = useState<'company' | 'my'>(isPrivileged ? 'company' : 'my');
+
   const [data, setData] = useState<{
     shift: Shift;
     weeklyOffs: string[];
@@ -43,6 +46,34 @@ export function MyShiftsView({ session: _session }: { session?: Session }) {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Company shifts state
+  const [companyShifts, setCompanyShifts] = useState<Shift[]>([]);
+  const [shiftsLoading, setShiftsLoading] = useState(false);
+  const [shiftsError, setShiftsError] = useState('');
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [newShift, setNewShift] = useState({
+    name: '',
+    code: '',
+    type: 'fixed' as 'fixed' | 'flexible' | 'rotational',
+    startTime: '09:00',
+    endTime: '18:00',
+    graceMinutes: 15,
+    halfDayMinutes: 240,
+    fullDayMinutes: 480,
+    isOvernight: false,
+  });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+
+  function loadCompanyShifts() {
+    setShiftsLoading(true);
+    setShiftsError('');
+    api<{ items: Shift[]; total: number }>('/shifts')
+      .then(res => setCompanyShifts(res.items))
+      .catch(e => setShiftsError(messageOf(e)))
+      .finally(() => setShiftsLoading(false));
+  }
 
   useEffect(() => {
     api<{
@@ -54,99 +85,326 @@ export function MyShiftsView({ session: _session }: { session?: Session }) {
       .then(setData)
       .catch(e => setError(messageOf(e)))
       .finally(() => setLoading(false));
-  }, []);
 
-  if (loading) return <Loading label="Loading shift details…" />;
-  if (error) return <ErrorNotice message={error} />;
-  if (!data) return <Empty title="Shift details unavailable" description="Could not load your assigned shift." />;
+    if (isPrivileged) {
+      loadCompanyShifts();
+    }
+  }, [isPrivileged]);
 
-  const { shift, weeklyOffs, workDaysPerWeek, upcomingSchedule } = data;
+  async function handleCreateShift(e: FormEvent) {
+    e.preventDefault();
+    setCreating(true);
+    setCreateError('');
+    try {
+      await api('/shifts', {
+        method: 'POST',
+        body: {
+          ...newShift,
+          graceMinutes: Number(newShift.graceMinutes),
+          halfDayMinutes: Number(newShift.halfDayMinutes),
+          fullDayMinutes: Number(newShift.fullDayMinutes),
+        },
+      });
+      setCreateModalOpen(false);
+      setNewShift({
+        name: '',
+        code: '',
+        type: 'fixed',
+        startTime: '09:00',
+        endTime: '18:00',
+        graceMinutes: 15,
+        halfDayMinutes: 240,
+        fullDayMinutes: 480,
+        isOvernight: false,
+      });
+      loadCompanyShifts();
+    } catch (err) {
+      setCreateError(messageOf(err));
+    } finally {
+      setCreating(false);
+    }
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      <SectionTitle
-        eyebrow="SCHEDULE & SHIFTS"
-        title="My Assigned Shift"
-        description="View your scheduled shift timings, grace periods and weekly offs."
-      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+        <SectionTitle
+          eyebrow="SCHEDULE & SHIFTS"
+          title={isPrivileged && activeShiftTab === 'company' ? 'Company Shift Templates' : 'My Assigned Shift'}
+          description={isPrivileged && activeShiftTab === 'company' ? 'Manage organization shift timings, grace periods and rules.' : 'View your scheduled shift timings, grace periods and weekly offs.'}
+        />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
-        <div className="panel" style={{ padding: '24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-            <div style={{ padding: '10px', borderRadius: '10px', background: 'var(--primary-subtle, #e0f2fe)', color: 'var(--primary, #0284c7)' }}>
-              <Clock size={24} />
+        {isPrivileged && (
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <div className="segmented-control" style={{ display: 'inline-flex', background: 'var(--surface-muted, #f1f5f9)', padding: '3px', borderRadius: '8px' }}>
+              <button
+                type="button"
+                className={`button button-small ${activeShiftTab === 'company' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setActiveShiftTab('company')}
+                style={{ borderRadius: '6px', fontSize: '13px' }}
+              >
+                All Company Shifts
+              </button>
+              <button
+                type="button"
+                className={`button button-small ${activeShiftTab === 'my' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setActiveShiftTab('my')}
+                style={{ borderRadius: '6px', fontSize: '13px' }}
+              >
+                My Schedule
+              </button>
             </div>
-            <div>
-              <h3 style={{ margin: 0 }}>{shift.name}</h3>
-              <span className="badge badge-active">{shift.code}</span>
-            </div>
+            {activeShiftTab === 'company' && (
+              <button type="button" className="button button-primary" onClick={() => setCreateModalOpen(true)}>
+                <Plus size={16} /> Add Shift Template
+              </button>
+            )}
           </div>
+        )}
+      </div>
 
-          <dl className="details-list">
-            <div>
-              <dt>Timing</dt>
-              <dd><strong>{shift.startTime} – {shift.endTime} IST</strong></dd>
+      {isPrivileged && activeShiftTab === 'company' ? (
+        <div className="panel" style={{ padding: '0', overflow: 'hidden' }}>
+          {shiftsLoading ? (
+            <div style={{ padding: '24px' }}><Loading label="Loading company shifts…" /></div>
+          ) : shiftsError ? (
+            <div style={{ padding: '24px' }}><ErrorNotice message={shiftsError} /></div>
+          ) : companyShifts.length === 0 ? (
+            <div style={{ padding: '24px' }}>
+              <Empty
+                title="No custom shifts"
+                description="Your company is currently using default shift rules. Add a new shift template to customize working hours."
+                action={<button type="button" className="button button-primary" onClick={() => setCreateModalOpen(true)}><Plus size={16} /> Create First Shift</button>}
+              />
             </div>
-            <div>
-              <dt>Working Hours</dt>
-              <dd>{Math.round(shift.fullDayMinutes / 60)} hours / day</dd>
-            </div>
-            <div>
-              <dt>Half Day Threshold</dt>
-              <dd>{Math.round(shift.halfDayMinutes / 60)} hours</dd>
-            </div>
-            <div>
-              <dt>Late Grace Period</dt>
-              <dd>{shift.graceMinutes} minutes</dd>
-            </div>
-            <div>
-              <dt>Work Days</dt>
-              <dd>{workDaysPerWeek} days / week</dd>
-            </div>
-            <div>
-              <dt>Weekly Offs</dt>
-              <dd>{weeklyOffs.join(', ')}</dd>
-            </div>
-          </dl>
+          ) : (
+            <table className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ background: 'var(--surface-muted, #f8fafc)', borderBottom: '1px solid var(--border)' }}>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Shift Name</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Code</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Timings (IST)</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Work Hours</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Grace Period</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Type</th>
+                  <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '12px', fontWeight: 600 }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {companyShifts.map(s => (
+                  <tr key={s.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                    <td style={{ padding: '14px 18px', fontWeight: 600 }}>{s.name}</td>
+                    <td style={{ padding: '14px 18px' }}><span className="badge badge-active">{s.code}</span></td>
+                    <td style={{ padding: '14px 18px' }}>{s.startTime} – {s.endTime}</td>
+                    <td style={{ padding: '14px 18px' }}>{Math.round(s.fullDayMinutes / 60)}h (Half: {Math.round(s.halfDayMinutes / 60)}h)</td>
+                    <td style={{ padding: '14px 18px' }}>{s.graceMinutes} mins</td>
+                    <td style={{ padding: '14px 18px', textTransform: 'capitalize' }}>{s.type}</td>
+                    <td style={{ padding: '14px 18px' }}>
+                      <span className={`badge ${s.active ? 'badge-active' : 'badge-inactive'}`}>
+                        {s.active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
-
-        <div className="panel" style={{ padding: '24px' }}>
-          <h4 style={{ margin: '0 0 16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Calendar size={18} style={{ color: 'var(--primary)' }} />
-            Weekly Shift Schedule
-          </h4>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {upcomingSchedule.map(s => {
-              const isOff = weeklyOffs.includes(s.day);
-              return (
-                <div
-                  key={s.day}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '10px 14px',
-                    borderRadius: '8px',
-                    background: isOff ? 'var(--surface-muted, #f8fafc)' : '#ffffff',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <span style={{ fontWeight: 600 }}>{s.day}</span>
-                  <div style={{ textAlign: 'right' }}>
-                    <span className={`badge ${isOff ? 'badge-inactive' : 'badge-active'}`}>
-                      {s.shift}
-                    </span>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                      {s.time}
-                    </div>
+      ) : (
+        <>
+          {loading ? (
+            <Loading label="Loading shift details…" />
+          ) : error ? (
+            <ErrorNotice message={error} />
+          ) : !data ? (
+            <Empty title="Shift details unavailable" description="Could not load your assigned shift." />
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
+              <div className="panel" style={{ padding: '24px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+                  <div style={{ padding: '10px', borderRadius: '10px', background: 'var(--primary-subtle, #e0f2fe)', color: 'var(--primary, #0284c7)' }}>
+                    <Clock size={24} />
+                  </div>
+                  <div>
+                    <h3 style={{ margin: 0 }}>{data.shift.name}</h3>
+                    <span className="badge badge-active">{data.shift.code}</span>
                   </div>
                 </div>
-              );
-            })}
+
+                <dl className="details-list">
+                  <div>
+                    <dt>Timing</dt>
+                    <dd><strong>{data.shift.startTime} – {data.shift.endTime} IST</strong></dd>
+                  </div>
+                  <div>
+                    <dt>Working Hours</dt>
+                    <dd>{Math.round(data.shift.fullDayMinutes / 60)} hours / day</dd>
+                  </div>
+                  <div>
+                    <dt>Half Day Threshold</dt>
+                    <dd>{Math.round(data.shift.halfDayMinutes / 60)} hours</dd>
+                  </div>
+                  <div>
+                    <dt>Late Grace Period</dt>
+                    <dd>{data.shift.graceMinutes} minutes</dd>
+                  </div>
+                  <div>
+                    <dt>Work Days</dt>
+                    <dd>{data.workDaysPerWeek} days / week</dd>
+                  </div>
+                  <div>
+                    <dt>Weekly Offs</dt>
+                    <dd>{data.weeklyOffs.join(', ')}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="panel" style={{ padding: '24px' }}>
+                <h4 style={{ margin: '0 0 16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Calendar size={18} style={{ color: 'var(--primary)' }} />
+                  Weekly Shift Schedule
+                </h4>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {data.upcomingSchedule.map(s => {
+                    const isOff = data.weeklyOffs.includes(s.day);
+                    return (
+                      <div
+                        key={s.day}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          background: isOff ? 'var(--surface-muted, #f8fafc)' : '#ffffff',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <span style={{ fontWeight: 600 }}>{s.day}</span>
+                        <div style={{ textAlign: 'right' }}>
+                          <span className={`badge ${isOff ? 'badge-inactive' : 'badge-active'}`}>
+                            {s.shift}
+                          </span>
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                            {s.time}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {createModalOpen && (
+        <div className="dialog-backdrop" onClick={() => setCreateModalOpen(false)}>
+          <div className="dialog" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px', width: '90%' }}>
+            <div className="dialog-header">
+              <h3>Create Shift Template</h3>
+              <button type="button" className="dialog-close" onClick={() => setCreateModalOpen(false)}>×</button>
+            </div>
+            <form onSubmit={handleCreateShift} style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '16px' }}>
+              {createError && <ErrorNotice message={createError} />}
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Shift Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. General Day Shift"
+                  value={newShift.name}
+                  onChange={e => setNewShift({ ...newShift, name: e.target.value })}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Code</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. GS"
+                    value={newShift.code}
+                    onChange={e => setNewShift({ ...newShift, code: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Shift Type</label>
+                  <select
+                    value={newShift.type}
+                    onChange={e => setNewShift({ ...newShift, type: e.target.value as 'fixed' | 'flexible' | 'rotational' })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  >
+                    <option value="fixed">Fixed</option>
+                    <option value="rotational">Rotational</option>
+                    <option value="flexible">Flexible</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Start Time (24h)</label>
+                  <input
+                    type="text"
+                    required
+                    pattern="^([01]\d|2[0-3]):[0-5]\d$"
+                    placeholder="09:00"
+                    value={newShift.startTime}
+                    onChange={e => setNewShift({ ...newShift, startTime: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>End Time (24h)</label>
+                  <input
+                    type="text"
+                    required
+                    pattern="^([01]\d|2[0-3]):[0-5]\d$"
+                    placeholder="18:00"
+                    value={newShift.endTime}
+                    onChange={e => setNewShift({ ...newShift, endTime: e.target.value })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Grace Minutes</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="120"
+                    value={newShift.graceMinutes}
+                    onChange={e => setNewShift({ ...newShift, graceMinutes: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>Full Day (Minutes)</label>
+                  <input
+                    type="number"
+                    min="120"
+                    max="960"
+                    value={newShift.fullDayMinutes}
+                    onChange={e => setNewShift({ ...newShift, fullDayMinutes: Number(e.target.value) })}
+                    style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)' }}
+                  />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+                <button type="button" className="button button-secondary" onClick={() => setCreateModalOpen(false)}>Cancel</button>
+                <button type="submit" className="button button-primary" disabled={creating}>
+                  {creating ? 'Saving…' : 'Save Shift'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -856,7 +1114,7 @@ export function HelpdeskView({ canManage }: { canManage?: boolean }) {
         ) : (
           <Empty
             title="No support tickets"
-            description="You have not raised any helpdesk tickets."
+            description={canManage ? "No employee tickets logged in the system." : "You have not raised any helpdesk tickets."}
             action={<button className="button button-primary" onClick={() => setCreateOpen(true)}><Plus size={16} />Raise ticket</button>}
           />
         )}

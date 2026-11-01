@@ -202,6 +202,10 @@ export default function App() {
   // Load company settings when settings tab opens
   useEffect(() => {
     if (!session || activeTab !== 'settings' || session.user.role !== 'owner') return;
+    if (session.company) {
+      setCompanyName(prev => prev || session.company.name || '');
+      setCompanyTimezone(prev => prev || session.company.timezone || 'Asia/Kolkata');
+    }
     const controller = new AbortController();
     api<{ company: Company }>('/company', { signal: controller.signal })
       .then(res => {
